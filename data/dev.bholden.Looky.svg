@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="tray" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#e8e6e3"/>
+    </linearGradient>
+    <linearGradient id="blue" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#62a0ea"/>
+      <stop offset="1" stop-color="#3584e4"/>
+    </linearGradient>
+    <linearGradient id="green" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#57e389"/>
+      <stop offset="1" stop-color="#2ec27e"/>
+    </linearGradient>
+    <linearGradient id="purple" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#c061cb"/>
+      <stop offset="1" stop-color="#9141ac"/>
+    </linearGradient>
+    <linearGradient id="badge" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffa348"/>
+      <stop offset="1" stop-color="#ff7800"/>
+    </linearGradient>
+  </defs>
+
+  <!-- tray: depth lip, then face -->
+  <rect x="12" y="18" width="104" height="100" rx="18" fill="#9a9996"/>
+  <rect x="12" y="14" width="104" height="100" rx="18" fill="url(#tray)"/>
+  <rect x="12.5" y="14.5" width="103" height="99" rx="17.5" fill="none"
+        stroke="#000" stroke-opacity="0.08"/>
+
+  <!-- tile 1: blue, folder glyph -->
+  <rect x="24" y="28" width="36" height="36" rx="10" fill="#1a5fb4"/>
+  <rect x="24" y="26" width="36" height="36" rx="10" fill="url(#blue)"/>
+  <path d="M32 37 h7 l3 3 h10 a2 2 0 0 1 2 2 v10 a2 2 0 0 1 -2 2 h-20
+           a2 2 0 0 1 -2 -2 v-13 a2 2 0 0 1 2 -2 z" fill="#fff"/>
+
+  <!-- tile 2: green, image/landscape glyph -->
+  <rect x="68" y="28" width="36" height="36" rx="10" fill="#26a269"/>
+  <rect x="68" y="26" width="36" height="36" rx="10" fill="url(#green)"/>
+  <circle cx="79" cy="38" r="3.5" fill="#fff"/>
+  <path d="M75 54 l8 -9 l5 5 l3 -3 l7 7 z" fill="#fff"/>
+
+  <!-- tile 3: purple, star glyph -->
+  <rect x="24" y="72" width="36" height="36" rx="10" fill="#613583"/>
+  <rect x="24" y="70" width="36" height="36" rx="10" fill="url(#purple)"/>
+  <path d="M42 77 l3.5 7.2 7.9 1.1 -5.7 5.6 1.4 7.9 -7.1 -3.8 -7.1 3.8
+           1.4 -7.9 -5.7 -5.6 7.9 -1.1 z" fill="#fff"/>
+
+  <!-- tile 4: install badge -->
+  <circle cx="86" cy="90" r="18" fill="#c64600"/>
+  <circle cx="86" cy="88" r="18" fill="url(#badge)"/>
+  <path d="M86 77 v16 M79 87 l7 7 l7 -7" fill="none" stroke="#fff"
+        stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M78 99 h16" fill="none" stroke="#fff" stroke-width="4"
+        stroke-linecap="round"/>
+</svg>

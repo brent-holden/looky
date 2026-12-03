@@ -1,0 +1,4 @@
+__pycache__/
+*.pyc
+.flatpak-builder/
+.claude/project-scope

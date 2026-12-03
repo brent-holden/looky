@@ -1,0 +1,87 @@
+id: dev.bholden.Looky
+runtime: org.gnome.Platform
+runtime-version: '51'
+sdk: org.gnome.Sdk
+command: looky
+
+finish-args:
+  - --share=network        # gnome-look.org API, downloads, previews
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+
+  # Install themes where GNOME and Tweaks look for them: icons and cursors
+  # in ~/.local/share/icons, GTK and Shell themes in ~/.local/share/themes.
+  # ~/.themes is the older location; listed so themes there can be managed.
+  - --filesystem=xdg-data/icons:create
+  - --filesystem=xdg-data/themes:create
+  - --filesystem=~/.themes
+
+  # Optional "use for GTK 4 apps": copies a theme's styles into
+  # ~/.config/gtk-4.0 (with a backup and one-click revert).
+  - --filesystem=xdg-config/gtk-4.0:create
+
+  # Shell themes: check / turn on the User Themes extension.
+  - --talk-name=org.gnome.Shell.Extensions
+
+  # Read and apply org.gnome.desktop.interface icon-theme on the host.
+  # Only the app's `gsettings` subprocess uses these (see
+  # core._gsettings_env); the rest of the app keeps its private store.
+  # The GNOME runtime has no dconf GIO module — the module below adds one.
+  - --filesystem=xdg-run/dconf
+  - --filesystem=~/.config/dconf:ro
+  - --talk-name=ca.desrt.dconf
+
+  # "Open GNOME Tweaks" via D-Bus activation (can't launch anything else).
+  - --talk-name=org.gnome.tweaks
+
+modules:
+  # Only the GSettings backend (lib/gio/modules/libdconfsettings.so) is
+  # kept; it talks to the host's dconf service over D-Bus.
+  - name: dconf
+    buildsystem: meson
+    config-opts:
+      - -Dbash_completion=false
+      - -Dman=false
+      - -Dvapi=false
+    cleanup:
+      - /bin
+      - /include
+      - /libexec
+      - /lib/libdconf.so*
+      - /lib/pkgconfig
+      - /lib/systemd
+      - /share
+    sources:
+      - type: archive
+        url: https://download.gnome.org/sources/dconf/51/dconf-51.0.tar.xz
+        sha256: e65c1b7867f836faad9f9ee04acf5c5a6cae2bbc784833fe093207e0cb590248
+
+  - name: looky
+    buildsystem: simple
+    build-commands:
+      - install -d /app/share/looky
+      - cp -r src/looky /app/share/looky/
+      - find /app/share/looky -name __pycache__ -prune -exec rm -rf {} +
+      - python3 -m compileall -q /app/share/looky
+      - install -Dm755 looky.sh /app/bin/looky
+      - install -Dm644 data/dev.bholden.Looky.svg
+          /app/share/icons/hicolor/scalable/apps/dev.bholden.Looky.svg
+      - "sed 's|@EXEC@|looky|' data/dev.bholden.Looky.desktop > dev.bholden.Looky.desktop"
+      - desktop-file-validate dev.bholden.Looky.desktop
+      - install -Dm644 dev.bholden.Looky.desktop
+          /app/share/applications/dev.bholden.Looky.desktop
+      - install -Dm644 data/dev.bholden.Looky.metainfo.xml
+          /app/share/metainfo/dev.bholden.Looky.metainfo.xml
+      - install -Dm644 -t /app/share/glib-2.0/schemas data/schemas/*.gschema.xml
+      - glib-compile-schemas /app/share/glib-2.0/schemas
+    sources:
+      - type: dir
+        path: ../src
+        dest: src
+      - type: dir
+        path: ../data
+        dest: data
+      - type: file
+        path: looky.sh

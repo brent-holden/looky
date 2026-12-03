@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Looky
+Comment=Browse and install icons, cursors, GTK and Shell themes from gnome-look.org
+Exec=@EXEC@
+Icon=dev.bholden.Looky
+Terminal=false
+Categories=Settings;DesktopSettings;GNOME;GTK;
+Keywords=icons;cursors;theme;gtk;shell;gnome-look;pling;appearance;
+StartupWMClass=dev.bholden.Looky

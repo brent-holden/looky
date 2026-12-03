@@ -1,0 +1,116 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>dev.bholden.Looky</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+
+  <name>Looky</name>
+  <summary>Browse and install themes from gnome-look.org</summary>
+
+  <developer id="dev.bholden">
+    <name>bholden</name>
+  </developer>
+
+  <description>
+    <p>
+      Browse thousands of icon, cursor, GTK and GNOME Shell themes from
+      gnome-look.org with preview screenshots, sort them by rating, and
+      install the one you like with a single click. Apply themes right away,
+      or pick them later in GNOME Tweaks.
+    </p>
+    <ul>
+      <li>Gallery with screenshots, ratings and download counts</li>
+      <li>Icons, cursors, GTK themes and GNOME Shell themes</li>
+      <li>Optionally restyle modern GTK 4 apps too, with one-click revert</li>
+      <li>Manage what's installed: variants are grouped, removal can be undone</li>
+      <li>Archives are unpacked safely and nothing in them is ever run</li>
+    </ul>
+  </description>
+
+  <replaces>
+    <id>dev.bholden.IconInstaller</id>
+  </replaces>
+
+  <launchable type="desktop-id">dev.bholden.Looky.desktop</launchable>
+
+  <categories>
+    <category>Settings</category>
+    <category>DesktopSettings</category>
+  </categories>
+  <keywords>
+    <keyword>icons</keyword>
+    <keyword>cursors</keyword>
+    <keyword>gtk</keyword>
+    <keyword>shell</keyword>
+    <keyword>theme</keyword>
+    <keyword>gnome-look</keyword>
+    <keyword>appearance</keyword>
+  </keywords>
+
+  <requires>
+    <display_length compare="ge">360</display_length>
+  </requires>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+    <control>touch</control>
+  </supports>
+
+  <branding>
+    <color type="primary" scheme_preference="light">#99c1f1</color>
+    <color type="primary" scheme_preference="dark">#1a5fb4</color>
+  </branding>
+
+  <content_rating type="oars-1.1"/>
+
+  <releases>
+    <release version="1.4.3" date="2026-11-12">
+      <description>
+        <p>Installs packs in 7z format (and RAR), using the same safety rules
+        as other archives.</p>
+      </description>
+    </release>
+    <release version="1.4.2" date="2026-11-12">
+      <description>
+        <p>Packs containing a stray unsafe link (such as one pointing into the
+        author's home folder) now install, leaving just that link out. Fixed
+        install errors leaving the app stuck on the progress screen.</p>
+      </description>
+    </release>
+    <release version="1.4.1" date="2026-11-12">
+      <description>
+        <p>Install and Remove now sit at the top of a pack's page; installed
+        packs show Remove instead of Install.</p>
+      </description>
+    </release>
+    <release version="1.4.0" date="2026-11-12">
+      <description>
+        <p>Now called Looky. Browse and install cursor, GTK and GNOME Shell
+        themes as well as icons; optionally apply GTK themes to GTK 4 apps;
+        see and reset the current appearance.</p>
+      </description>
+    </release>
+    <release version="1.3.0" date="2026-11-12">
+      <description>
+        <p>Manage installed themes: remove whole families or single variants
+        with undo, apply any installed theme, and see which packs are
+        installed while browsing.</p>
+      </description>
+    </release>
+    <release version="1.2.0" date="2026-11-12">
+      <description>
+        <p>Flatpak packaging, a new app icon and crisper gallery previews.</p>
+      </description>
+    </release>
+    <release version="1.1.0" date="2026-11-11">
+      <description>
+        <p>Browse gnome-look.org in a gallery sorted by rating.</p>
+      </description>
+    </release>
+    <release version="1.0.0" date="2026-11-11">
+      <description>
+        <p>First release.</p>
+      </description>
+    </release>
+  </releases>
+</component>
