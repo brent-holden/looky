@@ -9,7 +9,9 @@ import re
 import subprocess
 import sys
 import threading
+from collections import OrderedDict
 from pathlib import Path
+from typing import NamedTuple
 
 import gi
 
@@ -18,8 +20,9 @@ gi.require_version("Adw", "1")
 gi.require_version("GdkPixbuf", "2.0")
 gi.require_version("Graphene", "1.0")
 gi.require_version("Gsk", "4.0")
+gi.require_version("Pango", "1.0")
 from gi.repository import (  # noqa: E402
-    Adw, Gdk, GdkPixbuf, Gio, GLib, GObject, Graphene, Gsk, Gtk,
+    Adw, Gdk, GdkPixbuf, Gio, GLib, GObject, Graphene, Gsk, Gtk, Pango,
 )
 
 from . import core  # noqa: E402
@@ -105,11 +108,13 @@ class Thumbnail(Gtk.Widget):
         self._mode = mode
         self._flexible = flexible_width
         self._texture: Gdk.Texture | None = None
+        self._density = 2.0          # texture pixels per logical pixel
         self.set_overflow(Gtk.Overflow.HIDDEN)
         self.add_css_class("thumbnail")
 
-    def set_texture(self, texture: Gdk.Texture | None) -> None:
+    def set_texture(self, texture: Gdk.Texture | None, density: float = 2.0) -> None:
         self._texture = texture
+        self._density = max(density, 0.01)
         self.queue_draw()
 
     def do_measure(self, orientation, for_size):
@@ -123,9 +128,11 @@ class Thumbnail(Gtk.Widget):
         width, height = self.get_width(), self.get_height()
         if texture is None or width <= 0 or height <= 0:
             return
-        # textures are loaded at 2× for HiDPI; work in logical pixels
-        tex_w = texture.get_width() / 2
-        tex_h = texture.get_height() / 2
+        # textures are usually loaded at 2× for HiDPI, but sources that
+        # were smaller than that keep their real density — work in
+        # logical pixels either way
+        tex_w = texture.get_width() / self._density
+        tex_h = texture.get_height() / self._density
         if tex_w <= 0 or tex_h <= 0:
             return
 
@@ -169,16 +176,36 @@ class Thumbnail(Gtk.Widget):
         snapshot.pop()
 
 
+class LoadedImage(NamedTuple):
+    """A decoded preview, and its texture pixels per logical pixel.
+
+    Sources big enough are downscaled to exactly 2× the box (HiDPI);
+    smaller ones are kept as they are — never upscaled — carrying their
+    real density, so widgets draw them at their true size.
+    """
+
+    texture: Gdk.Texture | None
+    density: float = 2.0
+
+
 class ImageLoader:
     """Background image loader with an in-memory and disk cache.
 
     Decodes and downscales images off the UI thread and hands the
-    resulting :class:`Gdk.Texture` to the callback on the UI thread.
+    result to the callback on the UI thread.  The in-memory cache is
+    capped by decoded size; evicted entries reload from the disk cache
+    if they are needed again.
     """
+
+    _MAX_CACHE_BYTES = 96 << 20   # decoded textures, 4 bytes per pixel
 
     def __init__(self, workers: int = 4) -> None:
         self._queue: queue.Queue = queue.Queue()
-        self._cache: dict[tuple[str, tuple[int, int]], Gdk.Texture | None] = {}
+        # ordered least → most recently used, for eviction
+        self._cache: OrderedDict[tuple[str, tuple[int, int]], LoadedImage] = (
+            OrderedDict()
+        )
+        self._cache_bytes = 0
         self._lock = threading.Lock()
         for _ in range(workers):
             threading.Thread(target=self._worker, daemon=True).start()
@@ -186,54 +213,73 @@ class ImageLoader:
     def request(self, url: str, callback, box: tuple[int, int]) -> None:
         """Load ``url`` sized to fill ``box`` (logical px) at 2× density.
 
-        callback(texture_or_None) is invoked exactly once, on the UI thread.
+        callback(LoadedImage) is invoked exactly once, on the UI thread.
         """
         if not url:
-            GLib.idle_add(self._deliver, callback, None)
+            GLib.idle_add(self._deliver, callback, LoadedImage(None))
             return
         key = (url, box)
         with self._lock:
-            if key in self._cache:
-                GLib.idle_add(self._deliver, callback, self._cache[key])
+            image = self._cache.get(key)
+            if image is not None:
+                self._cache.move_to_end(key)
+                GLib.idle_add(self._deliver, callback, image)
                 return
         self._queue.put((url, box, callback))
 
     @staticmethod
-    def _deliver(callback, texture) -> bool:
-        callback(texture)
+    def _deliver(callback, image) -> bool:
+        callback(image)
         return False
+
+    @staticmethod
+    def _texture_bytes(texture: Gdk.Texture | None) -> int:
+        if texture is None:
+            return 0
+        return texture.get_width() * texture.get_height() * 4
+
+    def _remember(self, key, image: LoadedImage) -> None:
+        self._cache[key] = image
+        self._cache_bytes += self._texture_bytes(image.texture)
+        while self._cache_bytes > self._MAX_CACHE_BYTES and len(self._cache) > 1:
+            _, oldest = self._cache.popitem(last=False)
+            self._cache_bytes -= self._texture_bytes(oldest.texture)
 
     def _worker(self) -> None:
         while True:
             url, box, callback = self._queue.get()
             key = (url, box)
             with self._lock:
-                cached = key in self._cache
-                texture = self._cache.get(key)
-            if not cached:
+                image = self._cache.get(key)
+                if image is not None:
+                    self._cache.move_to_end(key)
+            if image is None:
                 try:
-                    texture = self._load(url, box)
+                    image = self._load(url, box)
                 except Exception:  # noqa: BLE001 — never kill the loader thread
                     log.exception("image load failed")
-                    texture = None
+                    image = LoadedImage(None)
                 with self._lock:
-                    self._cache[key] = texture
-            GLib.idle_add(self._deliver, callback, texture)
+                    if key in self._cache:   # another worker finished first
+                        image = self._cache[key]
+                    else:
+                        self._remember(key, image)
+            GLib.idle_add(self._deliver, callback, image)
 
-    def _load(self, url: str, box: tuple[int, int]) -> Gdk.Texture | None:
+    def _load(self, url: str, box: tuple[int, int]) -> LoadedImage:
         try:
             data = core.cached_image(url)
         except core.InstallError:
-            return None
+            return LoadedImage(None)
         try:
             loader = GdkPixbuf.PixbufLoader()
             loader.write(data)
             loader.close()
             pixbuf = loader.get_pixbuf()
         except GLib.Error:
-            return None
+            return LoadedImage(None)
         if pixbuf is None:
-            return None
+            return LoadedImage(None)
         pixbuf = pixbuf.apply_embedded_orientation() or pixbuf
         # Keep just enough pixels to *cover* the box at 2× (HiDPI);
         # never enlarge.  HYPER is slow but high quality, and this runs
@@ -245,7 +291,12 @@ class ImageLoader:
                 max(1, round(src_w * scale)), max(1, round(src_h * scale)),
                 GdkPixbuf.InterpType.HYPER,
             )
-        return Gdk.Texture.new_for_pixbuf(pixbuf)
+            density = 2.0
+        else:
+            # the source is smaller than the 2× copy we would want; keep
+            # it (never upscale) and remember its real density
+            density = 2.0 / scale
+        return LoadedImage(Gdk.Texture.new_for_pixbuf(pixbuf), density)
 
 
 def _load_css() -> None:
@@ -400,9 +451,10 @@ class MainWindow(Adw.ApplicationWindow):
         gallery_box.set_margin_start(18)
         gallery_box.set_margin_end(18)
 
-        self._empty_label = Gtk.Label(label="No icon packs found.")
+        self._empty_label = Gtk.Label(label="No themes found.")
         self._empty_label.add_css_class("dim-label")
         self._empty_label.set_margin_top(48)
+        self._empty_label.set_wrap(True)
         self._empty_label.set_visible(False)
         gallery_box.append(self._empty_label)
 
@@ -443,7 +495,7 @@ class MainWindow(Adw.ApplicationWindow):
 
         empty = Adw.StatusPage(
             icon_name="folder-download-symbolic",
-            title="No Icon Themes Installed",
+            title="No Themes Installed",
             description="Themes you install show up here, ready to apply or remove.",
         )
         browse_button = Gtk.Button(label="Browse Icon Packs", halign=Gtk.Align.CENTER)
@@ -473,7 +525,7 @@ class MainWindow(Adw.ApplicationWindow):
         box.set_margin_end(24)
 
         self._progress_label = Gtk.Label(label="Working…")
-        self._progress_label.set_ellipsize(3)  # Pango.EllipsizeMode.END
+        self._progress_label.set_ellipsize(Pango.EllipsizeMode.END)
         box.append(self._progress_label)
 
         self._progress_bar = Gtk.ProgressBar()
@@ -608,11 +660,12 @@ class MainWindow(Adw.ApplicationWindow):
     def _run(self, status: str, work, done) -> None:
         """Run ``work(cancel)`` in a thread, then ``done(result)`` on the UI thread."""
         self._cancel = core.CancellationToken()
+        token = self._cancel
         self._set_status(status)
 
         def wrapper():
             try:
-                result = work(self._cancel)
+                result = work(token)
             except core.Cancelled:
                 GLib.idle_add(self._show_home)
                 return
@@ -623,6 +676,12 @@ class MainWindow(Adw.ApplicationWindow):
                 GLib.idle_add(lambda: self._show_error(message) or False)
                 return
             except Exception:
+                # Cancelling deletes the staging folder while the worker
+                # may still be writing into it; an error then is expected
+                # and not something to bother the user with.
+                if token.cancelled:
+                    GLib.idle_add(self._show_home)
+                    return
                 log.exception("unexpected error")
                 message = "Something went wrong — run from a terminal to see details."
                 GLib.idle_add(lambda: self._show_error(message))
@@ -794,8 +853,8 @@ class MainWindow(Adw.ApplicationWindow):
         # max_width_chars=1 stops long names from widening the card; the
         # label still fills the card's width and ellipsizes.
         name = Gtk.Label(
-            label=item.name, ellipsize=3, xalign=0, max_width_chars=1,
-            tooltip_text=item.name,
+            label=item.name, ellipsize=Pango.EllipsizeMode.END, xalign=0,
+            max_width_chars=1, tooltip_text=item.name,
         )
         name.add_css_class("heading")
         name.add_css_class("pack-title")
@@ -803,7 +862,7 @@ class MainWindow(Adw.ApplicationWindow):
 
         caption = Gtk.Label(
             label=f"★ {item.score}  ·  {core.human_count(item.downloads)} downloads",
-            xalign=0, ellipsize=3, max_width_chars=1,
+            xalign=0, ellipsize=Pango.EllipsizeMode.END, max_width_chars=1,
         )
         caption.add_css_class("caption")
         caption.add_css_class("dim-label")
@@ -817,7 +876,11 @@ class MainWindow(Adw.ApplicationWindow):
         button.set_halign(Gtk.Align.CENTER)
         button.set_valign(Gtk.Align.START)
         button.connect("clicked", lambda *_: self._show_product(item))
-        self._loader.request(item.preview, thumb.set_texture, box=(CARD_W, CARD_H))
+        self._loader.request(
+            item.preview,
+            lambda img: thumb.set_texture(img.texture, img.density),
+            box=(CARD_W, CARD_H),
+        )
         return button
 
     # -------------------------------------------------------- installed themes
@@ -1247,7 +1310,7 @@ class MainWindow(Adw.ApplicationWindow):
         titles = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4,
                          hexpand=True, valign=Gtk.Align.CENTER)
         name_label = Gtk.Label(label=item.name, xalign=0, wrap=True,
-                               wrap_mode=2)  # Pango.WrapMode.WORD_CHAR
+                               wrap_mode=Pango.WrapMode.WORD_CHAR)
         name_label.add_css_class("title-2")
         titles.append(name_label)
         facts = [f"by {item.author}" if item.author else "",
@@ -1320,7 +1383,10 @@ class MainWindow(Adw.ApplicationWindow):
         def show_hero(url: str) -> None:
             # the API's URLs are 770px wide; ask the CDN for a sharper copy
             big = core.preview_url_at(url, 1720, 2 * HERO_H)
-            self._loader.request(big, hero.set_texture, box=(860, HERO_H))
+            self._loader.request(
+                big, lambda img: hero.set_texture(img.texture, img.density),
+                box=(860, HERO_H),
+            )
 
         if item.previews:
             show_hero(item.previews[0])
@@ -1342,7 +1408,10 @@ class MainWindow(Adw.ApplicationWindow):
                 thumb_button.set_overflow(Gtk.Overflow.HIDDEN)
                 thumb_button.connect("clicked", lambda *_b, u=url: show_hero(u))
                 strip.append(thumb_button)
-                self._loader.request(url, thumb.set_texture, box=(STRIP_W, STRIP_H))
+                self._loader.request(
+                    url, lambda img: thumb.set_texture(img.texture, img.density),
+                    box=(STRIP_W, STRIP_H),
+                )
             strip_scroll.set_child(strip)
             body.append(strip_scroll)
 
@@ -1550,7 +1619,7 @@ class MainWindow(Adw.ApplicationWindow):
     def _on_choose_file(self, *_args) -> None:
         dialog = Gtk.FileDialog()
         file_filter = Gtk.FileFilter()
-        file_filter.set_name("Icon pack archives")
+        file_filter.set_name("Theme archives")
         for pattern in (
             "*.tar.gz", "*.tgz", "*.tar.xz", "*.txz",
             "*.tar.bz2", "*.tar", "*.zip", "*.7z", "*.rar",
@@ -1758,7 +1827,7 @@ class MainWindow(Adw.ApplicationWindow):
 
     def _on_drop_text(self, _target, value, _x, _y) -> bool:
         text = (value or "").strip().splitlines()
-        if not text or not text[0].startswith("http"):
+        if not text or not text[0].startswith(("http://", "https://")):
             return False
         self._fetch_url(text[0].strip())
         return True
