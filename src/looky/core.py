@@ -35,6 +35,8 @@ from dataclasses import dataclass
 from html.parser import HTMLParser
 from pathlib import Path
 
+from . import __version__
+
 __all__ = [
     "Appearance",
     "CancellationToken",
@@ -109,7 +111,7 @@ __all__ = [
     "user_theme_status",
 ]
 
-USER_AGENT = "Looky/1.4 (+GNOME desktop)"
+USER_AGENT = f"Looky/{__version__} (+GNOME desktop)"
 
 # The OCS content API is served without the anti-bot wall that protects
 # the regular website, and hands out short-lived signed download links.
@@ -356,7 +358,7 @@ def classify_url(url: str) -> tuple[str, ...]:
             return ("product", m.group(1))
         raise InstallError(
             "Couldn't find a pack ID in that link.\n"
-            "Paste the page of one icon pack, e.g. https://www.gnome-look.org/p/1166289"
+            "Paste the page of one theme pack, e.g. https://www.gnome-look.org/p/1166289"
         )
     if host == "pling.com" or host.endswith(".pling.com"):
         return ("direct", url)
@@ -886,7 +888,7 @@ def _check_total_size(sizes) -> None:
         )
 
 
-def _extract_tar(tf, members, dest_dir, progress, cancel) -> None:
+def _extract_tar(tf, members, dest_dir, progress, cancel) -> int:
     total = len(members)
     last_pct = [-1]
 
@@ -1014,7 +1016,11 @@ def find_themes(root: Path, fallback_name: str | None = None) -> list[IconTheme]
             elif display != directory.name:
                 install = _safe_dir_name(display)
             else:
-                install = _safe_dir_name(fallback_name or display)
+                # a theme at the archive's top level with no name of its
+                # own: without the fallback the review page would show
+                # the staging folder's random name
+                display = fallback_name or display
+                install = _safe_dir_name(display)
             themes.append(
                 IconTheme(
                     source_dir=directory,
