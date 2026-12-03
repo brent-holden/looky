@@ -64,6 +64,13 @@
   <content_rating type="oars-1.1"/>
 
   <releases>
+    <release version="1.4.4" date="2026-12-03">
+      <description>
+        <p>Fixes: cancelling an install no longer shows an error, theme
+        packs named only by their archive now display correctly, previews
+        render at true size, and the image cache is capped at 96 MB.</p>
+      </description>
+    </release>
     <release version="1.4.3" date="2026-11-12">
       <description>
         <p>Installs packs in 7z format (and RAR), using the same safety rules
