@@ -60,8 +60,13 @@ flatpak install --user flathub org.flatpak.Builder org.gnome.Sdk//51
 Then build and install (re-run after any code change):
 
 ```sh
-./flatpak/build.sh
+./flatpak/build.sh            # build + install for your user
+./flatpak/build.sh --bundle   # also write looky.flatpak, a single shareable file
 ```
+
+A bundle installs elsewhere with `flatpak install --user looky.flatpak`;
+each [release](https://github.com/brent-holden/looky/releases) has one
+attached.
 
 It appears in the app grid as *Looky*, or run `flatpak run dev.bholden.Looky`.
 
@@ -131,6 +136,7 @@ and expire after 30 days.
 ## Layout
 
 ```
+LICENSE                   GPL-3.0 license text
 looky                     launcher script (source checkout)
 install.sh                add the source checkout to the app grid
 data/
@@ -140,7 +146,7 @@ data/
   schemas/                         User Themes schema copy (Flatpak only)
 flatpak/
   dev.bholden.Looky.yml            Flatpak manifest
-  build.sh                         build + install for this user
+  build.sh                         build + install for this user (--bundle: shareable file)
   looky.sh                         /app/bin launcher
 src/looky/
   core.py                 fetch / download / detect / install / manage (GUI-free)
@@ -160,3 +166,15 @@ fail. They can also run inside the Flatpak sandbox:
 flatpak run --filesystem="$PWD":ro --command=python3 \
   dev.bholden.Looky -I "$PWD/tests/test_gui_smoke.py"
 ```
+
+## License
+
+Copyright © 2026 Brent Holden.
+
+Looky is free software: you can redistribute it and/or modify it under
+the terms of the GNU General Public License as published by the Free
+Software Foundation, either version 3 of the License, or (at your
+option) any later version. See [LICENSE](LICENSE).
+
+Releases up to 1.4.4 declared the MIT license in their metadata; 1.4.5
+and later are GPL-3.0-or-later.

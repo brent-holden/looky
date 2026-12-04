@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Brent Holden
 """Core logic for the icon pack installer.
 
 GUI-free so it can be tested headlessly.  Downloads and archives are
