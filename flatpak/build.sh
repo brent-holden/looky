@@ -2,6 +2,9 @@
 # Build Looky as a Flatpak and install it for the current user.
 #
 # Needs (once):  flatpak install --user flathub org.flatpak.Builder org.gnome.Sdk//51
+#
+#   flatpak/build.sh           build + install
+#   flatpak/build.sh --bundle  also write looky.flatpak (a single file you can share)
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -11,8 +14,15 @@ cd "$here"
 flatpak run org.flatpak.Builder \
   --user --install --force-clean \
   --state-dir="$state" \
+  --repo="$state/repo" \
   "$state/build" \
   dev.bholden.Looky.yml
+
+if [[ "${1:-}" == "--bundle" ]]; then
+  flatpak build-bundle "$state/repo" "$here/../looky.flatpak" dev.bholden.Looky \
+    --runtime-repo=https://flathub.org/repo/flathub.flatpakrepo
+  echo "Wrote $(cd "$here/.." && pwd)/looky.flatpak"
+fi
 
 echo
 echo "Installed. Run it from the app grid, or:  flatpak run dev.bholden.Looky"

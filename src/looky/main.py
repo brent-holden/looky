@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Brent Holden
 """GTK4/libadwaita front end for the icon pack installer."""
 
 from __future__ import annotations
@@ -25,7 +27,7 @@ from gi.repository import (  # noqa: E402
     Adw, Gdk, GdkPixbuf, Gio, GLib, GObject, Graphene, Gsk, Gtk, Pango,
 )
 
-from . import core  # noqa: E402
+from . import __version__, core  # noqa: E402
 
 APP_ID = "dev.bholden.Looky"
 log = logging.getLogger("looky")
@@ -377,6 +379,7 @@ class MainWindow(Adw.ApplicationWindow):
 
         self.install_action("win.from-link", None, self._on_menu_from_link)
         self.install_action("win.from-file", None, self._on_menu_from_file)
+        self.install_action("win.about", None, self._on_about)
 
         self.connect("close-request", self._on_close_request)
         GLib.idle_add(self._reload_gallery)
@@ -402,6 +405,9 @@ class MainWindow(Adw.ApplicationWindow):
         menu = Gio.Menu()
         menu.append("Install from link…", "win.from-link")
         menu.append("Install from file…", "win.from-file")
+        about_section = Gio.Menu()
+        about_section.append("About Looky", "win.about")
+        menu.append_section(None, about_section)
         menu_button.set_menu_model(menu)
         header.pack_start(menu_button)
         toolbar.add_top_bar(header)
@@ -1464,6 +1470,20 @@ class MainWindow(Adw.ApplicationWindow):
             self._choose_product_file(product)
 
     # -------------------------------------------------- manual install (link/file)
+
+    def _on_about(self, *_args) -> None:
+        Adw.AboutDialog(
+            application_name="Looky",
+            application_icon=APP_ID,
+            version=__version__,
+            developer_name="Brent Holden",
+            developers=["Brent Holden"],
+            copyright="© 2026 Brent Holden",
+            comments="Browse and install themes from gnome-look.org.",
+            website="https://github.com/brent-holden/looky",
+            issue_url="https://github.com/brent-holden/looky/issues",
+            license_type=Gtk.License.GPL_3_0,
+        ).present(self)
 
     def _on_menu_from_link(self, *_args) -> None:
         dialog = Adw.Dialog.new()

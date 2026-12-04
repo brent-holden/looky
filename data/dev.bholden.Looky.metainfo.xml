@@ -2,7 +2,7 @@
 <component type="desktop-application">
   <id>dev.bholden.Looky</id>
   <metadata_license>CC0-1.0</metadata_license>
-  <project_license>MIT</project_license>
+  <project_license>GPL-3.0-or-later</project_license>
 
   <name>Looky</name>
   <summary>Browse and install themes from gnome-look.org</summary>
@@ -32,6 +32,8 @@
   </replaces>
 
   <launchable type="desktop-id">dev.bholden.Looky.desktop</launchable>
+  <url type="homepage">https://github.com/brent-holden/looky</url>
+  <url type="bugtracker">https://github.com/brent-holden/looky/issues</url>
 
   <categories>
     <category>Settings</category>
@@ -64,6 +66,12 @@
   <content_rating type="oars-1.1"/>
 
   <releases>
+    <release version="1.4.5" date="2026-12-04">
+      <description>
+        <p>Relicensed under GPL-3.0-or-later. New About dialog in the main
+        menu credits the author and links to the project.</p>
+      </description>
+    </release>
     <release version="1.4.4" date="2026-12-03">
       <description>
         <p>Fixes: cancelling an install no longer shows an error, theme
