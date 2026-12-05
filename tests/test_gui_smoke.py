@@ -29,6 +29,22 @@ def on_activate(application):
         window = MainWindow(application)
         window.present()
 
+        # the main menu's actions must exist on the window and be enabled
+        # (regression: they were registered with the class-only
+        # install_action, so every menu item was greyed out)
+        for name in ("from-link", "from-file", "about"):
+            action = window.lookup_action(name)
+            assert action is not None, f"win.{name} is not registered"
+            assert action.get_enabled(), f"win.{name} is disabled"
+        # About and Install from link open dialogs (Install from file opens
+        # the portal file chooser, so it isn't activated here)
+        for name in ("about", "from-link"):
+            window.activate_action(f"win.{name}", None)
+            dialog = window.get_visible_dialog()
+            assert dialog is not None, f"win.{name} opened no dialog"
+            dialog.force_close()
+        state["stage"] = "menu-ok"
+
         # exercise the review/done pages with a fake theme
         staging = Path(core.new_staging_dir())
         (staging / "FakePack").mkdir()
@@ -93,5 +109,5 @@ if state["after_error"] != "gallery":
     raise SystemExit(1)
 print(f"GUI SMOKE OK: {state['cards']} cards loaded, detail page "
       f"{'pushed' if state['stage'] == 'detail-pushed' else 'NOT pushed'}, "
-      "failed step handled, all pages built, main loop ran")
+      "menu actions work, failed step handled, all pages built, main loop ran")
 raise SystemExit(0 if state["stage"] == "detail-pushed" else 1)

@@ -171,7 +171,7 @@ src/looky/
   main.py                 GTK 4 + libadwaita UI
 tests/
   test_core.py            core logic end to end, incl. real downloads (fake home)
-  test_gui_smoke.py       builds the window, loads the gallery
+  test_gui_smoke.py       builds the window, checks the main menu, loads the gallery
   test_gui_manage.py      remove → undo → purge through the UI (fake home)
   render_screenshot.py    renders the window to a PNG for visual checks
 ```
