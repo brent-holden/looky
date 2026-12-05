@@ -29,7 +29,7 @@ from gi.repository import (  # noqa: E402
 
 from . import __version__, core  # noqa: E402
 
-APP_ID = "dev.bholden.Looky"
+APP_ID = "io.github.brent_holden.Looky"
 log = logging.getLogger("looky")
 
 CATEGORY_IDS = [cat_id for cat_id, _ in core.PRODUCT_CATEGORIES]

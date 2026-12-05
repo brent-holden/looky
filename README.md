@@ -68,7 +68,25 @@ A bundle installs elsewhere with `flatpak install --user looky.flatpak`;
 each [release](https://github.com/brent-holden/looky/releases) has one
 attached.
 
-It appears in the app grid as *Looky*, or run `flatpak run dev.bholden.Looky`.
+It appears in the app grid as *Looky*, or run `flatpak run io.github.brent_holden.Looky`.
+
+### Upgrading from 1.4.x (`dev.bholden.Looky`)
+
+Since 1.5.0 the app ID is `io.github.brent_holden.Looky`, so Flatpak
+treats it as a new app. Flatpak only migrates app data across a rename
+when the app comes from a Flatpak repository, not from a bundle, so copy
+it yourself. That keeps the record of which themes Looky installed, which
+the Manage page needs. Before you first start the new version:
+
+```sh
+mkdir -p ~/.var/app/io.github.brent_holden.Looky
+cp -a ~/.var/app/dev.bholden.Looky/. ~/.var/app/io.github.brent_holden.Looky/
+flatpak uninstall --user dev.bholden.Looky
+```
+
+Your installed themes stay where they are (`~/.local/share/icons`,
+`~/.local/share/themes`); only Looky's own list of them lives in the app
+data folder.
 
 ### Sandbox permissions
 
@@ -129,7 +147,7 @@ Archives and remote data are untrusted input and are treated that way:
 
 Archives are unpacked into a fresh staging directory under
 `~/.cache/looky/` (in the Flatpak:
-`~/.var/app/dev.bholden.Looky/cache/looky/`) and deleted after
+`~/.var/app/io.github.brent_holden.Looky/cache/looky/`) and deleted after
 installation; preview thumbnails are cached in its `previews/` subfolder
 and expire after 30 days.
 
@@ -140,12 +158,12 @@ LICENSE                   GPL-3.0 license text
 looky                     launcher script (source checkout)
 install.sh                add the source checkout to the app grid
 data/
-  dev.bholden.Looky.svg            app icon
-  dev.bholden.Looky.desktop        desktop entry (Exec filled in at install)
-  dev.bholden.Looky.metainfo.xml   AppStream metadata
+  io.github.brent_holden.Looky.svg            app icon
+  io.github.brent_holden.Looky.desktop        desktop entry (Exec filled in at install)
+  io.github.brent_holden.Looky.metainfo.xml   AppStream metadata
   schemas/                         User Themes schema copy (Flatpak only)
 flatpak/
-  dev.bholden.Looky.yml            Flatpak manifest
+  io.github.brent_holden.Looky.yml            Flatpak manifest
   build.sh                         build + install for this user (--bundle: shareable file)
   looky.sh                         /app/bin launcher
 src/looky/
@@ -164,7 +182,7 @@ fail. They can also run inside the Flatpak sandbox:
 
 ```sh
 flatpak run --filesystem="$PWD":ro --command=python3 \
-  dev.bholden.Looky -I "$PWD/tests/test_gui_smoke.py"
+  io.github.brent_holden.Looky -I "$PWD/tests/test_gui_smoke.py"
 ```
 
 ## License
