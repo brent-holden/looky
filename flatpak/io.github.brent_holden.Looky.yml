@@ -1,4 +1,4 @@
-id: dev.bholden.Looky
+id: io.github.brent_holden.Looky
 runtime: org.gnome.Platform
 runtime-version: '51'
 sdk: org.gnome.Sdk
@@ -66,14 +66,14 @@ modules:
       - find /app/share/looky -name __pycache__ -prune -exec rm -rf {} +
       - python3 -m compileall -q /app/share/looky
       - install -Dm755 looky.sh /app/bin/looky
-      - install -Dm644 data/dev.bholden.Looky.svg
-          /app/share/icons/hicolor/scalable/apps/dev.bholden.Looky.svg
-      - "sed 's|@EXEC@|looky|' data/dev.bholden.Looky.desktop > dev.bholden.Looky.desktop"
-      - desktop-file-validate dev.bholden.Looky.desktop
-      - install -Dm644 dev.bholden.Looky.desktop
-          /app/share/applications/dev.bholden.Looky.desktop
-      - install -Dm644 data/dev.bholden.Looky.metainfo.xml
-          /app/share/metainfo/dev.bholden.Looky.metainfo.xml
+      - install -Dm644 data/io.github.brent_holden.Looky.svg
+          /app/share/icons/hicolor/scalable/apps/io.github.brent_holden.Looky.svg
+      - "sed 's|@EXEC@|looky|' data/io.github.brent_holden.Looky.desktop > io.github.brent_holden.Looky.desktop"
+      - desktop-file-validate io.github.brent_holden.Looky.desktop
+      - install -Dm644 io.github.brent_holden.Looky.desktop
+          /app/share/applications/io.github.brent_holden.Looky.desktop
+      - install -Dm644 data/io.github.brent_holden.Looky.metainfo.xml
+          /app/share/metainfo/io.github.brent_holden.Looky.metainfo.xml
       - install -Dm644 -t /app/share/glib-2.0/schemas data/schemas/*.gschema.xml
       - glib-compile-schemas /app/share/glib-2.0/schemas
     sources:

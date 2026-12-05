@@ -24,7 +24,7 @@ OUT = Path(sys.argv[1] if len(sys.argv) > 1 else "/tmp/looky-render.png")
 WAIT_MS = int(sys.argv[2]) if len(sys.argv) > 2 else 6000
 
 # a distinct id so we don't just activate a possibly-running real instance
-app = Adw.Application(application_id="dev.bholden.Looky.Screenshot")
+app = Adw.Application(application_id="io.github.brent_holden.Looky.Screenshot")
 
 
 def render_and_quit(window) -> bool:

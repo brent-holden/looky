@@ -2,4 +2,4 @@
 # Copyright (C) 2026 Brent Holden
 """Looky — browse and install themes from gnome-look.org for GNOME."""
 
-__version__ = "1.4.6"
+__version__ = "1.5.0"

@@ -1,14 +1,14 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <component type="desktop-application">
-  <id>dev.bholden.Looky</id>
+  <id>io.github.brent_holden.Looky</id>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>GPL-3.0-or-later</project_license>
 
   <name>Looky</name>
   <summary>Browse and install themes from gnome-look.org</summary>
 
-  <developer id="dev.bholden">
-    <name>bholden</name>
+  <developer id="io.github.brent_holden">
+    <name>Brent Holden</name>
   </developer>
 
   <description>
@@ -29,9 +29,10 @@
 
   <replaces>
     <id>dev.bholden.IconInstaller</id>
+    <id>dev.bholden.Looky</id>
   </replaces>
 
-  <launchable type="desktop-id">dev.bholden.Looky.desktop</launchable>
+  <launchable type="desktop-id">io.github.brent_holden.Looky.desktop</launchable>
   <url type="homepage">https://github.com/brent-holden/looky</url>
   <url type="bugtracker">https://github.com/brent-holden/looky/issues</url>
 
@@ -66,6 +67,14 @@
   <content_rating type="oars-1.1"/>
 
   <releases>
+    <release version="1.5.0" date="2026-12-04">
+      <description>
+        <p>New app ID: io.github.brent_holden.Looky (was dev.bholden.Looky).
+        Upgrading from a bundle: copy the old app data first so Looky still
+        knows which themes it installed, then uninstall dev.bholden.Looky.
+        See the README for the commands.</p>
+      </description>
+    </release>
     <release version="1.4.6" date="2026-12-04">
       <description>
         <p>The About dialog lists the author, with a contact email, on the

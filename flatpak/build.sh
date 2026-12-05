@@ -16,13 +16,13 @@ flatpak run org.flatpak.Builder \
   --state-dir="$state" \
   --repo="$state/repo" \
   "$state/build" \
-  dev.bholden.Looky.yml
+  io.github.brent_holden.Looky.yml
 
 if [[ "${1:-}" == "--bundle" ]]; then
-  flatpak build-bundle "$state/repo" "$here/../looky.flatpak" dev.bholden.Looky \
+  flatpak build-bundle "$state/repo" "$here/../looky.flatpak" io.github.brent_holden.Looky \
     --runtime-repo=https://flathub.org/repo/flathub.flatpakrepo
   echo "Wrote $(cd "$here/.." && pwd)/looky.flatpak"
 fi
 
 echo
-echo "Installed. Run it from the app grid, or:  flatpak run dev.bholden.Looky"
+echo "Installed. Run it from the app grid, or:  flatpak run io.github.brent_holden.Looky"
