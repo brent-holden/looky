@@ -377,9 +377,17 @@ class MainWindow(Adw.ApplicationWindow):
             controller.connect("drop", handler)
             self.add_controller(controller)
 
-        self.install_action("win.from-link", None, self._on_menu_from_link)
-        self.install_action("win.from-file", None, self._on_menu_from_file)
-        self.install_action("win.about", None, self._on_about)
+        # Window actions for the main menu ("win.*"). Gtk.Widget.install_action
+        # is a class-init function: called here, after the window exists, it
+        # never reaches this instance and the menu items stay greyed out.
+        for name, handler in (
+            ("from-link", self._on_menu_from_link),
+            ("from-file", self._on_menu_from_file),
+            ("about", self._on_about),
+        ):
+            action = Gio.SimpleAction.new(name, None)
+            action.connect("activate", handler)
+            self.add_action(action)
 
         self.connect("close-request", self._on_close_request)
         GLib.idle_add(self._reload_gallery)

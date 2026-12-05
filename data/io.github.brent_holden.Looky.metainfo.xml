@@ -67,6 +67,12 @@
   <content_rating type="oars-1.1"/>
 
   <releases>
+    <release version="1.5.1" date="2026-12-04">
+      <description>
+        <p>The main menu works again: Install from link, Install from file
+        and About were greyed out.</p>
+      </description>
+    </release>
     <release version="1.5.0" date="2026-12-04">
       <description>
         <p>New app ID: io.github.brent_holden.Looky (was dev.bholden.Looky).
