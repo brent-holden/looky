@@ -66,6 +66,12 @@
   <content_rating type="oars-1.1"/>
 
   <releases>
+    <release version="1.4.6" date="2026-12-04">
+      <description>
+        <p>The About dialog lists the author, with a contact email, on the
+        Credits page instead of under the app name.</p>
+      </description>
+    </release>
     <release version="1.4.5" date="2026-12-04">
       <description>
         <p>Relicensed under GPL-3.0-or-later. New About dialog in the main
