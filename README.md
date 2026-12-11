@@ -51,22 +51,27 @@ instead, an app built to do this safely.
 
 ## Installing as a Flatpak (recommended)
 
-One-time setup:
+```sh
+flatpak install --user https://brent-holden.github.io/looky/looky.flatpakref
+```
+
+This installs from Looky's own Flatpak repository (signed, on GitHub
+Pages), so updates arrive with `flatpak update` and in GNOME Software.
+It also adds Flathub, for the GNOME 51 runtime.
+
+To build it yourself instead (one-time setup, then re-run after any code
+change):
 
 ```sh
 flatpak install --user flathub org.flatpak.Builder org.gnome.Sdk//51
-```
-
-Then build and install (re-run after any code change):
-
-```sh
 ./flatpak/build.sh            # build + install for your user
 ./flatpak/build.sh --bundle   # also write looky.flatpak, a single shareable file
+./flatpak/publish-repo.sh     # maintainers: publish to the Flatpak repository
 ```
 
-A bundle installs elsewhere with `flatpak install --user looky.flatpak`;
-each [release](https://github.com/brent-holden/looky/releases) has one
-attached.
+A bundle installs elsewhere with `flatpak install --user looky.flatpak`
+(each [release](https://github.com/brent-holden/looky/releases) has one
+attached), but doesn't update itself.
 
 It appears in the app grid as *Looky*, or run `flatpak run io.github.brent_holden.Looky`.
 
@@ -165,6 +170,7 @@ data/
 flatpak/
   io.github.brent_holden.Looky.yml            Flatpak manifest
   build.sh                         build + install for this user (--bundle: shareable file)
+  publish-repo.sh                  publish to the Flatpak repository on GitHub Pages
   looky.sh                         /app/bin launcher
 src/looky/
   core.py                 fetch / download / detect / install / manage (GUI-free)
