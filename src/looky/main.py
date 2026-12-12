@@ -347,6 +347,7 @@ class MainWindow(Adw.ApplicationWindow):
         self._badges: dict[str, list[Gtk.Widget]] = {}
         self._detail_updaters: dict[str, object] = {}
         self._pending_removals: set[core.Removal] = set()   # awaiting undo
+        self._removals_in_flight = 0   # removals still being moved out of sight
         self._appearance = core.Appearance()
         self._just_installed: list[core.InstalledTheme] = []
         self._install_source: tuple[str, str] | None = None
@@ -751,20 +752,31 @@ class MainWindow(Adw.ApplicationWindow):
         if self._cancel:
             self._cancel.cancel()
         self._discard_staging()
-        if self._pending_removals and not self._closing:
-            # Removals still in their undo window: finish deleting them,
-            # with the window already gone, then close for real.
+        if (self._pending_removals or self._removals_in_flight) and not self._closing:
+            # Removals still in their undo window (or still being staged):
+            # finish deleting them, with the window already gone, then
+            # close for real.
             self._closing = True
-            removals = list(self._pending_removals)
-            self._pending_removals.clear()
             self.set_visible(False)
 
-            def purge() -> None:
-                for removal in removals:
-                    core.purge_removal(removal)
-                GLib.idle_add(self.destroy)
+            waited = [0]
 
-            threading.Thread(target=purge).start()
+            def finish() -> bool:
+                waited[0] += 1
+                if self._removals_in_flight and waited[0] < 200:
+                    return True   # a removal is still being staged: wait (10 s at most)
+                removals = list(self._pending_removals)
+                self._pending_removals.clear()
+
+                def purge() -> None:
+                    for removal in removals:
+                        core.purge_removal(removal)
+                    GLib.idle_add(self.destroy)
+
+                threading.Thread(target=purge).start()
+                return False
+
+            GLib.timeout_add(50, finish)
             return True   # keep the window object alive until purged
         return False  # let the window close
 
@@ -1249,6 +1261,7 @@ class MainWindow(Adw.ApplicationWindow):
         """Hide themes immediately; delete for good unless undone."""
 
         def done(removal: core.Removal) -> None:
+            self._removals_in_flight -= 1
             self._pending_removals.add(removal)
             self._refresh_installed()
             toast = Adw.Toast.new(f"Removed {label}")
@@ -1259,7 +1272,23 @@ class MainWindow(Adw.ApplicationWindow):
             toast.connect("dismissed", lambda *_: self._finish_removal(removal))
             self._toast_overlay.add_toast(toast)
 
-        self._run_bg(lambda: core.stage_removal(paths), done)
+        def failed(message: str) -> None:
+            self._removals_in_flight -= 1
+            self._toast(message)
+
+        # Counted until it lands in _pending_removals, so closing the window
+        # meanwhile waits for it instead of losing it.
+        def stage() -> core.Removal:
+            try:
+                return core.stage_removal(paths)
+            except core.InstallError:
+                raise
+            except Exception as exc:   # still ends the count (via `failed`)
+                log.exception("unexpected error staging a removal")
+                raise core.InstallError("Something went wrong.") from exc
+
+        self._removals_in_flight += 1
+        self._run_bg(stage, done, on_error=failed)
 
     def _undo_removal(self, removal: core.Removal, label: str) -> None:
         if removal not in self._pending_removals:
@@ -1277,7 +1306,8 @@ class MainWindow(Adw.ApplicationWindow):
         if removal not in self._pending_removals:
             return
         self._pending_removals.discard(removal)
-        threading.Thread(target=core.purge_removal, args=(removal,), daemon=True).start()
+        # Not a daemon thread: quitting right after must still finish it.
+        threading.Thread(target=core.purge_removal, args=(removal,)).start()
 
     def _remove_product(self, product_id: str, title: str) -> None:
         def work():
