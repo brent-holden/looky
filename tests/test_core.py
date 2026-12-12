@@ -580,11 +580,118 @@ def main() -> int:
     leftovers = [e for e in icons.iterdir() if e.name.startswith((".new-", ".old-"))]
     check("install: replace leaves no temp dirs", not leftovers, str(leftovers))
 
+    regressions(icons)
+
     if failures:
         print(f"\n{len(failures)} FAILURE(S): {failures}")
         return 1
     print("\nall tests passed")
     return 0
+
+
+def regressions(icons: Path) -> None:
+    """Bugs found in review (1.5.3); each would come back unnoticed."""
+    import gzip
+    import http.server
+    import threading
+
+    def theme_dir(base: Path, name: str, inherits: str = "") -> Path:
+        d = base / name
+        (d / "16x16" / "apps").mkdir(parents=True, exist_ok=True)
+        (d / "16x16" / "apps" / "a.png").write_bytes(b"x")
+        (d / "index.theme").write_text(
+            f"[Icon Theme]\nName={name}\n" + (f"Inherits={inherits}\n" if inherits else "")
+            + "Directories=16x16/apps\n[16x16/apps]\nSize=16\n")
+        return d
+
+    # Shared icon folders are never offered or installed over.
+    pack = Path(tempfile.mkdtemp(prefix="looky-test-protected-"))
+    theme_dir(pack, "hicolor")
+    theme_dir(pack, "Pack")
+    check("regression: hicolor in a pack isn't offered",
+          [t.install_name for t in core.find_themes(pack)] == ["Pack"])
+    fake_hicolor = core.IconTheme(source_dir=pack / "hicolor", display_name="hicolor", install_name="hicolor")
+    expect_error("regression: installing over hicolor is refused",
+                 lambda: core.install_theme(fake_hicolor, icons), "shared icon folder")
+
+    # Same folder name twice in a pack: distinct install names.
+    dup = Path(tempfile.mkdtemp(prefix="looky-test-dup-"))
+    theme_dir(dup / "light", "Mytheme")
+    theme_dir(dup / "dark", "Mytheme")
+    names = sorted(t.install_name for t in core.find_themes(dup))
+    check("regression: duplicate folder names get distinct install names",
+          len(set(names)) == 2 and "Mytheme" in names, str(names))
+
+    # Damaged archives say so (not an uncaught EOFError/LZMAError).
+    good = Path(tempfile.mkdtemp(prefix="looky-test-arch-")) / "t.tar.gz"
+    with tarfile.open(good, "w:gz") as tf:
+        tf.add(theme_dir(good.parent, "Arch"), arcname="Arch")
+    cut = good.with_name("cut.tar.gz")
+    cut.write_bytes(good.read_bytes()[: len(good.read_bytes()) // 2])
+    expect_error("regression: a truncated .tar.gz is 'damaged'",
+                 lambda: core.extract_archive(cut, Path(tempfile.mkdtemp())), "damaged")
+    bz = good.with_name("cut.tar.bz2")
+    bz.write_bytes(b"BZh91AY&SY" + b"\x00" * 40)
+    expect_error("regression: a damaged .tar.bz2 is 'damaged', not 'unsupported'",
+                 lambda: core.extract_archive(bz, Path(tempfile.mkdtemp())), "damaged")
+    _ = gzip  # (gzip framing exercised above via tarfile)
+
+    # A download that's cut short is refused.
+    class Short(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Length", "100000")
+            self.end_headers()
+            self.wfile.write(b"x" * 5000)
+
+        def log_message(self, *a):
+            pass
+
+    srv = http.server.HTTPServer(("127.0.0.1", 0), Short)
+    threading.Thread(target=srv.handle_request, daemon=True).start()
+    url = f"http://127.0.0.1:{srv.server_port}/pack.tar.gz"
+    expect_error("regression: a cut-off download is refused",
+                 lambda: core.download_file(url, Path(tempfile.mkdtemp())), "cut off")
+
+    # Records of a theme in its undo window survive an install meanwhile.
+    theme_dir(icons, "Alpha")
+    core.record_installed(["icons/Alpha"], "111", "Alpha pack")
+    removal = core.stage_removal([icons / "Alpha"])
+    theme_dir(icons, "Beta")
+    core.record_installed(["icons/Beta"], "222", "Beta pack")
+    core.restore_removal(removal)
+    check("regression: records survive an install during the undo window",
+          set(core.load_records()) >= {"icons/Alpha", "icons/Beta"}, str(set(core.load_records())))
+
+    # A removal staged while stale ones are being purged (deleting a big
+    # leftover takes a while) stays undoable.
+    stale = icons / core._TRASH_DIR / "old-batch"
+    stale.mkdir(parents=True)
+    (stale / "junk").write_text("x")
+    theme_dir(icons, "Keep")
+    staged = []
+    original = core._force_rmtree
+
+    def slow_rmtree(path):
+        if not staged:   # the user removes a theme mid-purge
+            staged.append(core.stage_removal([icons / "Keep"]))
+        original(path)
+
+    core._force_rmtree = slow_rmtree
+    try:
+        core.purge_stale_removals()
+    finally:
+        core._force_rmtree = original
+    check("regression: purging stale removals spares one staged meanwhile",
+          bool(staged) and core.restore_removal(staged[0]) == ["Keep"] and not stale.exists())
+
+    # Themes the one in use inherits from are kept.
+    theme_dir(icons, "Base")
+    theme_dir(icons, "Top-Dark", inherits="Base")
+    a = core.Appearance(icons="Top-Dark")
+    deps = core.theme_dependencies(a, core.list_installed())
+    check("regression: a theme the one in use inherits from counts as needed",
+          (icons / "Base") in deps, str(deps))
 
 
 if __name__ == "__main__":
