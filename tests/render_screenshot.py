@@ -16,7 +16,7 @@ import gi  # noqa: E402
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 gi.require_version("Gsk", "4.0")
-from gi.repository import Adw, Gdk, GLib, Gsk, Gtk  # noqa: E402
+from gi.repository import Adw, GLib, Gsk, Gtk  # noqa: E402
 
 from looky.main import MainWindow  # noqa: E402
 

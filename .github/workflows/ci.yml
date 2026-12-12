@@ -1,0 +1,38 @@
+# Lints Looky and runs its tests on every push and pull request, on
+# Ubuntu 26.04 (GTK 4, libadwaita 1.9), with Xvfb for the GUI tests.
+# test_core downloads real themes from gnome-look.org.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    container: docker.io/library/ubuntu:26.04
+    steps:
+      - name: Install dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends \
+            python3 python3-gi python3-gi-cairo python3-cairo python3-pyflakes \
+            gir1.2-gtk-4.0 gir1.2-adw-1 gir1.2-graphene-1.0 gir1.2-gdkpixbuf-2.0 \
+            libarchive13t64 libglib2.0-bin dconf-gsettings-backend \
+            xvfb xauth desktop-file-utils appstream ca-certificates git >/dev/null
+      - uses: actions/checkout@v4
+      - name: Lint (pyflakes)
+        run: python3 -m pyflakes src tests
+      - name: Desktop entry and AppStream metadata
+        run: |
+          sed 's|@EXEC@|looky|' data/io.github.brent_holden.Looky.desktop > /tmp/io.github.brent_holden.Looky.desktop
+          desktop-file-validate /tmp/io.github.brent_holden.Looky.desktop
+          appstreamcli validate --no-net data/io.github.brent_holden.Looky.metainfo.xml
+      - name: Core tests (fetch, download, install, manage)
+        run: python3 -I tests/test_core.py
+      - name: GUI smoke test
+        run: xvfb-run -a python3 -I tests/test_gui_smoke.py
+      - name: GUI manage test (remove, undo, purge)
+        run: xvfb-run -a python3 -I tests/test_gui_manage.py
