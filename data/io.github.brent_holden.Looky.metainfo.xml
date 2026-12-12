@@ -67,6 +67,11 @@
   <content_rating type="oars-1.1"/>
 
   <releases>
+    <release version="1.5.2" date="2026-12-12">
+      <description>
+        <p>Closing Looky right after removing a theme no longer loses the removal: it now finishes before Looky quits.</p>
+      </description>
+    </release>
     <release version="1.5.1" date="2026-12-04">
       <description>
         <p>The main menu works again: Install from link, Install from file
