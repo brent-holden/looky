@@ -67,6 +67,11 @@
   <content_rating type="oars-1.1"/>
 
   <releases>
+    <release version="1.5.3" date="2026-12-12">
+      <description>
+        <p>Fixes found in a code review: Undo no longer loses a theme removed right after Looky starts; a pack can't replace the shared hicolor icon folder; downloaded archives are no longer copied into installed themes; two themes with the same folder name in a pack no longer overwrite each other; dropping a file during an install no longer mixes packs; Cancel always works; network failures no longer leave the gallery spinning; cut-off downloads and damaged archives are reported clearly; installing during the undo window keeps pack records; themes the one in use inherits from can't be removed; failed previews load again later.</p>
+      </description>
+    </release>
     <release version="1.5.2" date="2026-12-12">
       <description>
         <p>Closing Looky right after removing a theme no longer loses the removal: it now finishes before Looky quits.</p>

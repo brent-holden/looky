@@ -18,8 +18,13 @@ treated as untrusted data:
 from __future__ import annotations
 
 import configparser
+import glob
 import hashlib
 import json
+import dataclasses
+import http.client
+import lzma
+import zlib
 import os
 import re
 import secrets
@@ -392,6 +397,9 @@ def _ocs_get(url: str) -> ET.Element:
         raise InstallError(f"gnome-look.org API error: HTTP {exc.code}") from exc
     except urllib.error.URLError as exc:
         raise InstallError(f"Couldn't reach gnome-look.org: {exc.reason}") from exc
+    except (OSError, http.client.HTTPException) as exc:
+        # urllib leaves a read timeout or a dropped connection unwrapped
+        raise InstallError(f"Couldn't reach gnome-look.org: {exc or type(exc).__name__}") from exc
     try:
         return ET.fromstring(body)
     except ET.ParseError as exc:
@@ -548,6 +556,8 @@ def fetch_image(url: str, *, max_bytes: int = MAX_IMAGE_BYTES) -> bytes:
             data = resp.read(max_bytes + 1)
     except urllib.error.URLError as exc:
         raise InstallError(f"Couldn't load preview image: {exc.reason}") from exc
+    except (OSError, http.client.HTTPException) as exc:
+        raise InstallError(f"Couldn't load preview image: {exc or type(exc).__name__}") from exc
     if len(data) > max_bytes:
         raise InstallError("Preview image suspiciously large — skipped.")
     return data
@@ -632,9 +642,15 @@ def download_file(
         raise InstallError(f"Download failed: HTTP {exc.code}") from exc
     except urllib.error.URLError as exc:
         raise InstallError(f"Download failed: {exc.reason}") from exc
+    except (TimeoutError, ConnectionError, http.client.HTTPException) as exc:
+        raise InstallError(f"The download was cut off ({exc or type(exc).__name__}). Try again.") from exc
     except OSError as exc:
         raise InstallError(f"Couldn't save the download: {exc}") from exc
 
+    if total is not None and done < total:
+        raise InstallError(
+            f"The download was cut off ({human_size(done)} of {human_size(total)}). Try again."
+        )
     if done == 0:
         raise InstallError(
             "The server sent an empty file — the download link may have expired."
@@ -644,6 +660,16 @@ def download_file(
 
 # ---------------------------------------------------------------------------
 # extraction
+
+
+def _compressed_magic(archive: Path) -> bool:
+    """Whether the file starts like a gzip, xz or bzip2 stream."""
+    try:
+        with open(archive, "rb") as fh:
+            head = fh.read(6)
+    except OSError:
+        return False
+    return head.startswith((b"\x1f\x8b", b"\xfd7zXZ", b"BZh"))
 
 
 def extract_archive(
@@ -663,10 +689,16 @@ def extract_archive(
             members = tf.getmembers()
             _check_total_size(m.size for m in members if m.isreg())
             return _extract_tar(tf, members, dest_dir, progress, cancel)
-    except tarfile.ReadError:
-        pass  # not a tar — fall through to zip
+    except tarfile.ReadError as exc:
+        # A compressed file that won't open as a tar is damaged; anything
+        # else may be a zip.
+        if _compressed_magic(archive):
+            raise InstallError("This archive is damaged (it may be an incomplete download).") from exc
     except tarfile.TarError as exc:
         raise InstallError(f"This archive is damaged or unsafe: {exc}") from exc
+    except (EOFError, lzma.LZMAError, zlib.error, OSError) as exc:
+        # a truncated or corrupt .gz/.xz/.bz2 stream
+        raise InstallError("This archive is damaged (it may be an incomplete download).") from exc
 
     if not zipfile.is_zipfile(archive):
         if _libarchive_kind(archive):   # 7z / RAR
@@ -1045,8 +1077,32 @@ def find_themes(root: Path, fallback_name: str | None = None) -> list[IconTheme]
                 and not entry.name.startswith(".")
             ):
                 stack.append((Path(entry.path), depth + 1))
-    themes.sort(key=lambda t: t.install_name.lower())
-    return themes
+    # Shared icon folders (hicolor holds apps' own icons): never installed
+    # over, so not offered.
+    themes = [t for t in themes if not (t.target == "icons" and t.install_name in PROTECTED_THEMES)]
+    themes.sort(key=lambda t: (t.install_name.lower(), str(t.source_dir)))
+    return _unique_install_names(themes)
+
+
+def _unique_install_names(themes: list[IconTheme]) -> list[IconTheme]:
+    """Two themes in one pack with the same folder name (light/Mytheme and
+    dark/Mytheme) would install over each other: later ones get their
+    parent folder's name added ("Mytheme-dark"), or a number."""
+    taken: set[tuple[str, str]] = set()
+    out = []
+    for t in themes:
+        name = t.install_name
+        if (t.target, name.lower()) in taken:
+            parent = _safe_dir_name(t.source_dir.parent.name)
+            name = _safe_dir_name(f"{t.install_name}-{parent}")
+            n = 2
+            while (t.target, name.lower()) in taken:
+                name = f"{t.install_name}-{n}"
+                n += 1
+            t = dataclasses.replace(t, install_name=name)
+        taken.add((t.target, name.lower()))
+        out.append(t)
+    return out
 
 
 def _safe_dir_name(name: str) -> str:
@@ -1058,6 +1114,8 @@ def install_theme(
     theme: IconTheme, dest_root: Path, *, cancel: CancellationToken | None = None
 ) -> Path:
     """Copy a theme into ``dest_root`` (replacing any previous copy)."""
+    if dest_root == icons_dir() and theme.install_name in PROTECTED_THEMES:
+        raise InstallError(f"“{theme.install_name}” is a shared icon folder apps rely on; Looky won't replace it.")
     dest_root.mkdir(parents=True, exist_ok=True)
     target = dest_root / theme.install_name
 
@@ -1425,6 +1483,14 @@ class Appearance:
     gtk4: str = ""            # copied into ~/.config/gtk-4.0 by this app
     shell: str = ""
     shell_status: str = "unknown"
+    # Installed themes the ones in use depend on (icon themes they inherit
+    # from, themes their links point into): path -> the in-use theme's name.
+    needed: tuple = ()
+
+    def needed_by(self, theme: "InstalledTheme") -> str | None:
+        """The in-use theme that relies on ``theme`` (removing it would
+        break that one), if any."""
+        return dict(self.needed).get(theme.path)
 
     def uses(self, theme: "InstalledTheme") -> set[str]:
         """Which roles this installed theme currently fills."""
@@ -1444,7 +1510,7 @@ class Appearance:
 
 def current_appearance() -> Appearance:
     status = user_theme_status()
-    return Appearance(
+    a = Appearance(
         icons=current_icon_theme(),
         cursors=current_cursor_theme(),
         gtk=_gsettings_get("gtk-theme"),
@@ -1452,6 +1518,62 @@ def current_appearance() -> Appearance:
         shell=current_shell_theme() if status != "missing" else "",
         shell_status=status,
     )
+    return dataclasses.replace(a, needed=tuple(theme_dependencies(a, list_installed()).items()))
+
+
+def _inherits(theme_dir: Path) -> list[str]:
+    """The themes an icon or cursor theme's index.theme says it inherits."""
+    parser = configparser.ConfigParser(interpolation=None, strict=False)
+    try:
+        parser.read(theme_dir / "index.theme", encoding="utf-8")
+    except (configparser.Error, UnicodeDecodeError, OSError):
+        return []
+    value = parser.get("Icon Theme", "Inherits", fallback="")
+    return [n.strip() for n in value.split(",") if n.strip()]
+
+
+def _link_targets(theme_dir: Path, limit: int = 20000) -> set[Path]:
+    """Where the theme's symlinks point (resolved), looking at up to
+    ``limit`` entries."""
+    out: set[Path] = set()
+    seen = 0
+    for dirpath, dirnames, filenames in os.walk(theme_dir):
+        for name in dirnames + filenames:
+            seen += 1
+            if seen > limit:
+                return out
+            path = os.path.join(dirpath, name)
+            if os.path.islink(path):
+                try:
+                    out.add(Path(os.path.realpath(path)))
+                except OSError:
+                    pass
+    return out
+
+
+def theme_dependencies(appearance: Appearance, installed: list["InstalledTheme"]) -> dict[Path, str]:
+    """Installed themes that the themes in use rely on: the icon themes
+    they inherit from (all the way up) and the themes their links point
+    into. {path: name of the in-use theme}."""
+    by_name = {t.dir_name: t for t in installed}
+    in_use = [t for t in installed if appearance.uses(t)]
+    needed: dict[Path, str] = {}
+    for user in in_use:
+        stack = [user]
+        visited = {user.path}
+        while stack:
+            theme = stack.pop()
+            deps = [by_name[n] for n in _inherits(theme.path) if n in by_name]
+            for target in _link_targets(theme.path):
+                deps += [t for t in installed if t.path != theme.path and target.is_relative_to(t.path)]
+            for dep in deps:
+                if dep.path in visited:
+                    continue
+                visited.add(dep.path)
+                if not appearance.uses(dep):
+                    needed.setdefault(dep.path, user.dir_name)
+                stack.append(dep)
+    return needed
 
 
 # ---------------------------------------------------------------------------
@@ -1597,9 +1719,17 @@ def _valid_key(key) -> bool:
     return area in _AREA_KINDS and _plain_name(name)
 
 
-def load_records() -> dict[str, dict]:
+def _awaiting_undo(key: str) -> bool:
+    """Whether the theme is removed but still undoable (in a trash batch)."""
+    path = path_for_key(key)
+    return any((path.parent / _TRASH_DIR).glob(f"*/{glob.escape(path.name)}"))
+
+
+def load_records(*, keep_undoable: bool = False) -> dict[str, dict]:
     """{"icons/Name" or "themes/Name": {"product_id", "product_name", …}},
-    limited to themes that still exist."""
+    limited to themes that still exist (and, with ``keep_undoable``, ones
+    removed but still in their undo window, so rewriting the file doesn't
+    forget them)."""
     try:
         data = json.loads(_records_path().read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -1611,7 +1741,9 @@ def load_records() -> dict[str, dict]:
     for key, record in themes.items():
         if isinstance(key, str) and "/" not in key:
             key = "icons/" + key          # 1.3 stored icon themes by bare name
-        if _valid_key(key) and isinstance(record, dict) and path_for_key(key).is_dir():
+        if _valid_key(key) and isinstance(record, dict) and (
+            path_for_key(key).is_dir() or (keep_undoable and _awaiting_undo(key))
+        ):
             records[key] = record
     return records
 
@@ -1628,7 +1760,7 @@ def _save_records(records: dict[str, dict]) -> None:
 def record_installed(
     keys: list[str], product_id: str | None, product_name: str | None
 ) -> None:
-    records = load_records()
+    records = load_records(keep_undoable=True)
     stamp = time.strftime("%Y-%m-%dT%H:%M:%S")
     for key in keys:
         if not _valid_key(key):
@@ -1698,6 +1830,11 @@ def stage_removal(paths: list[Path]) -> Removal:
         if theme is not None and appearance.uses(theme):
             raise InstallError(
                 f"“{path.name}” is in use — switch to another theme before removing it."
+            )
+        user = appearance.needed_by(theme) if theme is not None else None
+        if user:
+            raise InstallError(
+                f"“{path.name}” is needed by “{user}”, the theme in use — switch to another theme before removing it."
             )
 
     stamp = f"{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(3)}"
@@ -1786,13 +1923,20 @@ def purge_stale_removals() -> None:
     """Finish deletions interrupted by a crash or quit."""
     holdings = [root / name for _area, root in managed_roots()
                 for name in (_TRASH_DIR, *_LEGACY_TRASH_DIRS)]
+    holdings = [h for h in holdings if h.is_dir() and not h.is_symlink()]
+    # Snapshot every holding area before deleting anything: deleting a big
+    # leftover takes a while, and a removal staged meanwhile (in any area)
+    # is still undoable and must survive.
+    stale = []
     for holding in holdings:
-        if not holding.is_dir() or holding.is_symlink():
-            continue
-        # snapshot first, so a removal staged meanwhile (still undoable) is safe
-        for entry in list(holding.iterdir()):
-            _force_rmtree(entry)
         try:
-            holding.rmdir()
+            stale.extend(holding.iterdir())
+        except OSError:
+            pass
+    for entry in stale:
+        _force_rmtree(entry)
+    for holding in holdings:
+        try:
+            holding.rmdir()   # only if empty: a new removal keeps it
         except OSError:
             pass

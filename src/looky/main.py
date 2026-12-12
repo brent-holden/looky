@@ -264,7 +264,9 @@ class ImageLoader:
                 with self._lock:
                     if key in self._cache:   # another worker finished first
                         image = self._cache[key]
-                    else:
+                    elif image.texture is not None:
+                        # (A failure isn't remembered: after a network blip
+                        # the next request tries again.)
                         self._remember(key, image)
             GLib.idle_add(self._deliver, callback, image)
 
@@ -650,6 +652,14 @@ class MainWindow(Adw.ApplicationWindow):
             self._staging = core.new_staging_dir()
         return self._staging
 
+    def _staging_part(self, name: str) -> Path:
+        """A subfolder of the staging folder: downloads and the unpacked
+        archive are kept apart, so a downloaded archive never ends up
+        inside a theme whose files sit at the top of it."""
+        part = self._ensure_staging() / name
+        part.mkdir(exist_ok=True)
+        return part
+
     def _set_status(self, text: str) -> None:
         self._progress_label.set_text(text)
         self._progress_bar.set_fraction(0.0)
@@ -700,6 +710,11 @@ class MainWindow(Adw.ApplicationWindow):
                 log.exception("unexpected error")
                 message = "Something went wrong — run from a terminal to see details."
                 GLib.idle_add(lambda: self._show_error(message))
+                return
+            # Cancelled after the work's last check: go home rather than
+            # carry on to the next step.
+            if token.cancelled:
+                GLib.idle_add(self._show_home)
                 return
             GLib.idle_add(lambda: done(result) or False)
 
@@ -826,7 +841,15 @@ class MainWindow(Adw.ApplicationWindow):
         generation = self._gallery_gen
 
         def work():
-            return core.list_products(category, sort, page, search=search)
+            try:
+                return core.list_products(category, sort, page, search=search)
+            except core.InstallError:
+                raise
+            except Exception as exc:
+                # Any failure ends in the error state with Try Again, never
+                # a spinner that turns forever.
+                log.exception("loading the gallery")
+                raise core.InstallError(f"Couldn't load themes: {exc or type(exc).__name__}") from exc
 
         self._run_bg(work, lambda items: self._on_gallery_page(items, generation),
                      on_error=lambda msg: self._on_gallery_error(msg, generation))
@@ -1078,14 +1101,15 @@ class MainWindow(Adw.ApplicationWindow):
         if len(family.themes) == 1:
             return self._make_theme_row(family.themes[0], appearance,
                                         title=family.title)
-        used = [t for t in family.themes if appearance.uses(t)]
+        used = [t for t in family.themes if appearance.uses(t) or appearance.needed_by(t)]
         expander = Adw.ExpanderRow(use_markup=False, title=family.title)
         subtitle = f"{len(family.themes)} variants"
         if used:
             subtitle += " · in use: " + ", ".join(t.dir_name for t in used)
         expander.set_subtitle(subtitle)
 
-        removable = [t for t in family.themes if not appearance.uses(t)]
+        # (Not the ones the theme in use inherits from or links into.)
+        removable = [t for t in family.themes if not appearance.uses(t) and not appearance.needed_by(t)]
         if removable:
             label = (f"Remove All {len(removable)}" if not used
                      else f"Remove {len(removable)} Unused")
@@ -1318,7 +1342,7 @@ class MainWindow(Adw.ApplicationWindow):
             for key in keys:
                 path = core.path_for_key(key)
                 theme = installed.get(path)
-                (keep if theme and appearance.uses(theme) else paths).append(path)
+                (keep if theme and (appearance.uses(theme) or appearance.needed_by(theme)) else paths).append(path)
             return paths, [p.name for p in keep]
 
         def done(result) -> None:
@@ -1565,6 +1589,8 @@ class MainWindow(Adw.ApplicationWindow):
         self._on_choose_file()
 
     def _fetch_url(self, url: str) -> None:
+        if self._busy():
+            return
         try:
             kind = core.classify_url(url)
         except core.InstallError as exc:
@@ -1648,10 +1674,21 @@ class MainWindow(Adw.ApplicationWindow):
         buttons.append(cancel_button)
         download_button = Gtk.Button(label="Download")
         download_button.add_css_class("suggested-action")
-        download_button.connect(
-            "clicked",
-            lambda *_: (dialog.close(), self._download_remote(chosen[0])),
-        )
+        downloading = [False]
+
+        def download(*_args) -> None:
+            downloading[0] = True
+            dialog.close()
+            self._download_remote(chosen[0])
+
+        download_button.connect("clicked", download)
+
+        # Dismissed without choosing: leave the "Contacting…" page.
+        def on_closed(*_args) -> None:
+            if not downloading[0] and self._stack.get_visible_child_name() == "progress":
+                self._show_home()
+
+        dialog.connect("closed", on_closed)
         buttons.append(download_button)
         box.append(buttons)
 
@@ -1662,7 +1699,7 @@ class MainWindow(Adw.ApplicationWindow):
         def work(cancel):
             return core.download_file(
                 rfile.url,
-                self._ensure_staging(),
+                self._staging_part("download"),
                 progress=self._progress_cb(),
                 cancel=cancel,
             )
@@ -1697,6 +1734,8 @@ class MainWindow(Adw.ApplicationWindow):
         self._process_local_file(file.get_path())
 
     def _process_local_file(self, path: str) -> None:
+        if self._busy():
+            return
         if not os.path.isfile(path):
             self._show_error("That doesn't look like a file I can read.")
             return
@@ -1708,14 +1747,15 @@ class MainWindow(Adw.ApplicationWindow):
                     else re.sub(r"(\.tar)?\.[A-Za-z0-9]+$", "", name))
 
         def work(cancel):
+            extracted = self._staging_part("extracted")
             skipped = core.extract_archive(
                 archive,
-                self._ensure_staging(),
+                extracted,
                 progress=self._progress_cb(),
                 cancel=cancel,
             )
-            themes = core.find_themes(self._staging, fallback_name=fallback)
-            return (themes, not themes and core.looks_like_source(self._staging),
+            themes = core.find_themes(extracted, fallback_name=fallback)
+            return (themes, not themes and core.looks_like_source(extracted),
                     skipped)
 
         self._run(
@@ -1791,14 +1831,19 @@ class MainWindow(Adw.ApplicationWindow):
 
         def work(cancel):
             installed = []
-            for theme in selected:
-                root = core.target_dir(theme)
-                core.install_theme(theme, root, cancel=cancel)
-                installed.append(core.InstalledTheme(
-                    theme.install_name, theme.display_name, theme.kinds,
-                    root, theme.target))
             product_id, product_name = source or (None, None)
-            core.record_installed([t.key for t in installed], product_id, product_name)
+            try:
+                for theme in selected:
+                    root = core.target_dir(theme)
+                    core.install_theme(theme, root, cancel=cancel)
+                    installed.append(core.InstalledTheme(
+                        theme.install_name, theme.display_name, theme.kinds,
+                        root, theme.target))
+            finally:
+                # Even when cancelled or failed partway: what did get
+                # installed belongs to this pack.
+                if installed:
+                    core.record_installed([t.key for t in installed], product_id, product_name)
             return installed
 
         self._run("Installing…", work, self._after_install)
@@ -1868,6 +1913,14 @@ class MainWindow(Adw.ApplicationWindow):
             self._toast("Couldn't open GNOME Tweaks — is it installed?")
 
     # ------------------------------------------------------------ drag & drop
+
+    def _busy(self) -> bool:
+        """An install is under way (progress or review page): a dropped
+        file or link would mix with it."""
+        if self._stack.get_visible_child_name() in ("progress", "review"):
+            self._toast("Finish or cancel the current install first.")
+            return True
+        return False
 
     def _on_drop_files(self, _target, value: Gdk.FileList, _x, _y) -> bool:
         files = value.get_files()
