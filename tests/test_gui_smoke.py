@@ -4,8 +4,6 @@ Run with:  python3 -I tests/test_gui_smoke.py
 """
 
 import sys
-import tempfile
-import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
