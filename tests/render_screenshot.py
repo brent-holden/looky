@@ -1,6 +1,6 @@
 """Render the app window to a PNG so the card layout can be inspected.
 
-Run with:  python3 -I tests/render_screenshot.py [output.png]
+Run with:  tests/headless.sh python3 -I tests/render_screenshot.py [output.png]
 Presents the real window for a few seconds (gallery loads from the
 network), snapshots it, saves the image, and quits.
 """
@@ -81,6 +81,10 @@ def expand_biggest(window) -> bool:
 
 
 def on_activate(application):
+    # stock look for docs, whatever theme the desktop uses
+    settings = Gtk.Settings.get_default()
+    settings.props.gtk_icon_theme_name = "Adwaita"
+    Adw.StyleManager.get_default().set_color_scheme(Adw.ColorScheme.FORCE_LIGHT)
     window = MainWindow(application)
     window.set_default_size(920, 720)
     window.present()

@@ -349,9 +349,15 @@ def main() -> int:
     make(str(path.relative_to(FAKE)),
          "# mine\n[Context]\nfilesystems=~/Music:ro;!xdg-data/themes;\nshared=network;\n"
          "[Environment]\nFOO=bar\n")
+    own = flatpak_apps.app_override_file()
+    make(str(own.relative_to(FAKE)), "[Context]\nfilesystems=~/Pictures:ro;\n")
     flatpak_apps.set_enabled(True)
     text = path.read_text()
     check("flatpak: on", flatpak_apps.enabled())
+    check("flatpak: Looky keeps write access via its own override",
+          "xdg-data/themes:create" in own.read_text()
+          and "xdg-config/gtk-4.0:create" in own.read_text()
+          and "~/Pictures:ro" in own.read_text(), own.read_text())
     check("flatpak: other settings kept, blocking entry replaced",
           "~/Music:ro" in text and "shared=network" in text and "FOO=bar" in text
           and "# mine" in text and "!xdg-data/themes" not in text, text)
@@ -363,6 +369,21 @@ def main() -> int:
     check("flatpak: off removes only ours",
           not flatpak_apps.enabled() and "~/Music:ro" in text
           and "xdg-config/gtk-4.0" not in text, text)
+    check("flatpak: off removes only ours from Looky's override",
+          "~/Pictures:ro" in own.read_text() and ":create" not in own.read_text(),
+          own.read_text())
+    own.unlink()
+    flatpak_apps.set_enabled(True)
+    flatpak_apps.set_enabled(False)
+    check("flatpak: Looky's override deleted when nothing else in it", not own.exists())
+    # 1.6.0–1.7.0 wrote only the global override: repaired at startup
+    flatpak_apps.set_enabled(True)
+    own.unlink()
+    check("flatpak: repair adds Looky's own access", flatpak_apps.repair()
+          and "xdg-data/themes:create" in own.read_text())
+    check("flatpak: repair again does nothing", not flatpak_apps.repair())
+    flatpak_apps.set_enabled(False)
+    check("flatpak: repair does nothing when off", not flatpak_apps.repair())
     info = make("flatpak-info", "[Context]\nfilesystems=xdg-data/icons:create;"
                 "xdg-data/flatpak/overrides:create;\n")
     check("flatpak: sandbox permission found", flatpak_apps._sandbox_allows(str(info)))

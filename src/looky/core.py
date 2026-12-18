@@ -1223,6 +1223,32 @@ def install_theme(
     theme: IconTheme, dest_root: Path, *, cancel: CancellationToken | None = None
 ) -> Path:
     """Copy a theme into ``dest_root`` (replacing any previous copy)."""
+    try:
+        return _install_theme(theme, dest_root, cancel)
+    except OSError as exc:
+        raise InstallError(_write_error(dest_root, exc)) from exc
+
+
+def _write_error(folder: Path, exc: OSError) -> str:
+    """A readable message for a failed write into ``folder``."""
+    import errno
+
+    where = str(folder).replace(str(Path.home()), "~", 1)
+    if exc.errno in (errno.EROFS, errno.EACCES, errno.EPERM):
+        text = f"Looky isn't allowed to write to {where}."
+        if in_flatpak():
+            text += (" Its Flatpak permissions may have been changed (for example with"
+                     " Flatseal or “flatpak override”); close and reopen Looky, and if"
+                     " that doesn't help, reset its permissions.")
+        return text
+    if exc.errno == errno.ENOSPC:
+        return f"There's no space left to install into {where}."
+    return f"Couldn't install into {where}: {exc.strerror or exc}"
+
+
+def _install_theme(
+    theme: IconTheme, dest_root: Path, cancel: CancellationToken | None
+) -> Path:
     if dest_root == icons_dir() and theme.install_name in PROTECTED_THEMES:
         raise InstallError(f"“{theme.install_name}” is a shared icon folder apps rely on; Looky won't replace it.")
     dest_root.mkdir(parents=True, exist_ok=True)

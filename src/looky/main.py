@@ -12,6 +12,7 @@ import re
 import subprocess
 import sys
 import threading
+import traceback
 from collections import OrderedDict
 from pathlib import Path
 from typing import NamedTuple
@@ -348,6 +349,13 @@ def _with_header(child: Gtk.Widget, title: str = "") -> Gtk.Widget:
     return view
 
 
+def _writable(folder: Path) -> bool:
+    """Whether ``folder`` (or, if missing, the folder it'd be made in) can be written."""
+    while not folder.exists() and folder != folder.parent:
+        folder = folder.parent
+    return os.access(folder, os.W_OK)
+
+
 class MainWindow(Adw.ApplicationWindow):
     def __init__(self, app: Adw.Application):
         super().__init__(application=app, title="Looky")
@@ -426,6 +434,26 @@ class MainWindow(Adw.ApplicationWindow):
         self.connect("close-request", self._on_close_request)
         GLib.idle_add(self._reload_gallery)
         GLib.idle_add(self._refresh_installed)
+        threading.Thread(target=self._check_access, daemon=True).start()
+
+    def _check_access(self) -> None:
+        """Fix, or at least explain, theme folders Looky can't write to.
+
+        Looky 1.6.0–1.7.0's "Flatpak Apps" switch made them read-only for
+        Looky itself; ``repair`` gives back its access, which a running
+        sandbox only picks up on the next start.
+        """
+        try:
+            if flatpak_apps.available():
+                flatpak_apps.repair()
+        except core.InstallError:
+            log.warning("couldn't repair Looky's Flatpak override", exc_info=True)
+        if not core.in_flatpak():
+            return
+        blocked = [d for d in (core.themes_dir(), core.icons_dir()) if not _writable(d)]
+        if blocked:
+            log.warning("theme folders not writable: %s", blocked)
+            GLib.idle_add(lambda: self._access_banner.set_revealed(True) or False)
 
     # ------------------------------------------------------------------ pages
 
@@ -454,6 +482,11 @@ class MainWindow(Adw.ApplicationWindow):
         menu_button.set_menu_model(menu)
         header.pack_start(menu_button)
         toolbar.add_top_bar(header)
+        self._access_banner = Adw.Banner(
+            title="Looky can't write to its theme folders. Close and reopen Looky to fix it.",
+            revealed=False,
+        )
+        toolbar.add_top_bar(self._access_banner)
 
         browse = self._build_browse_view()
         self._views.add_titled_with_icon(
@@ -760,7 +793,8 @@ class MainWindow(Adw.ApplicationWindow):
                     GLib.idle_add(self._show_home)
                     return
                 log.exception("unexpected error")
-                message = "Something went wrong — run from a terminal to see details."
+                summary = "".join(traceback.format_exception_only(*sys.exc_info()[:2])).strip()
+                message = f"Something went wrong: {summary}"
                 GLib.idle_add(lambda: self._show_error(message))
                 return
             # Cancelled after the work's last check: go home rather than
