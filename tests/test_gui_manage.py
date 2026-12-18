@@ -25,7 +25,7 @@ import gi  # noqa: E402
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, GLib  # noqa: E402
+from gi.repository import Adw, GLib, Gtk  # noqa: E402
 
 from looky import core  # noqa: E402
 from looky.main import APP_ID, MainWindow  # noqa: E402
@@ -38,6 +38,8 @@ for name in ("Demo", "Demo-dark", "Demo-light", "Other"):
     (ICONS / name / "index.theme").write_text(
         f"[Icon Theme]\nName={name}\nDirectories=16x16\n")
 core.current_appearance = lambda: core.Appearance()   # not the host's settings
+applied: list[dict] = []
+core.apply_roles = lambda roles: (applied.append(dict(roles)), {})[1]
 
 app = Adw.Application(application_id=APP_ID + ".ManageTest")
 results: list[tuple[str, bool]] = []
@@ -63,6 +65,34 @@ def group_titles(window):
     return titles
 
 
+def widgets(window):
+    stack = [g for g in window._installed_groups]
+    while stack:
+        w = stack.pop(0)
+        yield w
+        child = w.get_first_child()
+        while child is not None:
+            stack.append(child)
+            child = child.get_next_sibling()
+
+
+def row(window, title, kind=Adw.PreferencesRow):
+    return next(w for w in widgets(window) if isinstance(w, kind)
+                and getattr(w, "get_title", lambda: None)() == title)
+
+
+def inside(widget, kind):
+    found, stack = [], [widget.get_first_child()]
+    while stack:
+        w = stack.pop()
+        if w is None:
+            continue
+        if isinstance(w, kind):
+            found.append(w)
+        stack += [w.get_first_child(), w.get_next_sibling()]
+    return found
+
+
 def on_activate(application):
     window = MainWindow(application)
     window.present()
@@ -73,6 +103,33 @@ def on_activate(application):
             steps.append((delay_ms, fn))
             return fn
         return deco
+
+    @step(1500)
+    def apply_controls():
+        demo = row(window, "Demo", Adw.ExpanderRow)
+        pickers = [b for b in inside(demo, Gtk.MenuButton) if b.has_css_class("apply-pill")]
+        check("family row has Apply ▾ without expanding", len(pickers) == 1)
+        variants = inside(pickers[0].get_popover(), Gtk.ListBoxRow)
+        check("variant picker lists every variant",
+              sorted(r.theme.dir_name for r in variants) == ["Demo", "Demo-dark", "Demo-light"])
+        variants[1].activate()
+        check("picking a variant applies it as the icon theme",
+              applied[-1:] == [{"icons": variants[1].theme.dir_name}])
+        other = row(window, "Other", Adw.ActionRow)
+        buttons = [b for b in inside(other, Gtk.Button) if b.has_css_class("apply-pill")]
+        check("single theme row has an Apply pill", len(buttons) == 1)
+        check("the row itself activates Apply", other.get_activatable_widget() is buttons[0])
+        check("no trash button on the row (Remove is in ⋮)",
+              not any(b.get_icon_name() == "user-trash-symbolic"
+                      for b in inside(other, Gtk.Button)))
+        buttons[0].emit("clicked")
+        check("Apply sets the icon theme", applied[-1:] == [{"icons": "Other"}])
+        icons = row(window, "Icons", Adw.ComboRow)
+        names = [icons.get_model().get_string(i) for i in range(icons.get_model().get_n_items())]
+        check("Icons dropdown offers default + installed",
+              names == ["Adwaita (Default)", "Demo", "Demo-dark", "Demo-light", "Other"])
+        icons.set_selected(names.index("Demo-light"))
+        check("choosing in the dropdown applies it", applied[-1:] == [{"icons": "Demo-light"}])
 
     @step(1500)
     def listed():

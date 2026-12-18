@@ -29,19 +29,29 @@ themes show up in GNOME Tweaks, or can be applied right from Looky.
   | Shell | `~/.local/share/themes` | User Themes extension |
 
 - **GTK 4 / libadwaita apps** (Files, Settings, …) ignore the GTK theme
-  setting. *Apply ▸ Use for GTK 3 + 4 Apps…* copies a theme's GTK 4
-  styles into `~/.config/gtk-4.0`, backing up anything already there;
-  *Current Appearance ▸ GTK 4 Apps ▸ Revert* removes exactly those files
-  and puts yours back.
+  setting. Picking a theme under *Current Appearance ▸ GTK 4 Apps* (or
+  *⋮ ▸ Use for GTK 3 + 4 Apps…* on a theme) copies its GTK 4 styles into
+  `~/.config/gtk-4.0`, backing up anything already there; choosing
+  *Default (libadwaita)* there removes exactly those files and puts yours
+  back.
 - **Shell themes** need the *User Themes* GNOME extension. Looky checks
   for it, can turn it on, and links to it if it's missing.
-- **Installed tab:** *Current Appearance* (what's in use, with Reset),
-  then your themes grouped into families (Tela-circle's 45 variants are
-  one row). Remove a whole family, just the unused variants, or one —
-  with **Undo** for 10 seconds — or apply any of them. Themes in use and
-  `hicolor` are protected. Themes in the older `~/.themes` folder are
-  listed too.
-  Applying or resetting a theme shows **Undo** for 10 seconds too.
+- **Installed tab:** *Current Appearance* has a dropdown for each part —
+  Icons, Cursor, GTK 3, GTK 4 and Shell — listing your installed themes
+  (and the default); pick one and it's applied. Below, your themes are
+  grouped into families (Tela-circle's 45 variants are one row). Every
+  theme has an **Apply** button (or click the row): in *Icon Themes* it
+  sets your icons, in *Cursor Themes* your cursor, and in *GTK and Shell
+  Themes* your GTK 3 apps and the Shell together. A family's
+  **Apply ▾** picks a variant without opening the family; the one in use
+  has a ✓ and shows **In Use**. Other uses (a pack's cursors, GTK 4
+  apps, the login screen) and **Remove** are under *⋮*: remove one
+  theme, a whole family, or just its unused variants, with **Undo** for
+  10 seconds. Themes in use and `hicolor` are protected. Themes in the
+  older `~/.themes` folder are listed too. The whole-computer sections
+  (*Boot and Login Screen*, *Installed for All Users*) come after your
+  own themes.
+  Applying a theme shows **Undo** for 10 seconds too.
 - **Updates:** Looky remembers which file of a pack it installed (by the
   checksum gnome-look.org publishes) and checks once per session whether
   the pack still offers it. Changed packs get an *Update* badge, and are
@@ -103,7 +113,7 @@ the Installed tab gets a *Boot and Login Screen* group:
 | **Boot menu (GRUB)** | installs into `/boot/grub2/themes` (or `/boot/grub/themes`); *Apply* saves `/etc/default/grub`, sets `GRUB_THEME`, switches `GRUB_TERMINAL_OUTPUT` from `console` to `gfxterm`, shows the menu (Fedora hides it: `menu_auto_hide`), and runs `grub2-mkconfig` / `update-grub`. If that fails, the old settings are put back. | the saved `/etc/default/grub` and `menu_auto_hide` |
 | **Boot splash (Plymouth)** | installs into `/usr/share/plymouth/themes`; *Apply* runs `plymouth-set-default-theme -R` (or `update-alternatives` + `update-initramfs` on Debian/Ubuntu), which rebuilds the boot files — it can take a minute | the splash from before Looky |
 | **Login screen (GDM)** | builds a new `gnome-shell-theme.gresource` from GNOME's own plus a Shell theme's files (*Use for Login Screen…* on any Shell theme), or uses a ready-made one from a pack; keeps GNOME's original under `/var/lib/looky` (Debian/Ubuntu: via `update-alternatives`) | GNOME's own file |
-| **All users** | *Install for All Users* on the review page puts icon, cursor, GTK and Shell themes into `/usr/share` | *Remove* under *Installed for All Users* |
+| **All users** | *Install for All Users* on the review page puts icon, cursor, GTK and Shell themes into `/usr/share` | *⋮ ▸ Remove for All Users…* under *Installed for All Users* |
 
 Good to know:
 

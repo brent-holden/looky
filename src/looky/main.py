@@ -60,6 +60,11 @@ ROLE_DONE = {"icons": "Icon theme", "cursors": "Cursor theme",
              "gtk": "GTK theme", "shell": "Shell theme"}
 ROLE_SHORT = {"icons": "icons", "cursors": "cursor", "gtk": "GTK 3",
               "gtk4": "GTK 4", "shell": "Shell", "gdm": "login screen"}
+APPLY_TIPS = {("icons",): "Use as your icon theme",
+              ("cursors",): "Use as your cursor theme",
+              ("gtk",): "Use for GTK 3 apps",
+              ("gtk", "shell"): "Use for GTK 3 apps and the Shell",
+              ("shell",): "Use as your Shell theme"}
 ROLE_TITLE = {"icons": "Icons", "cursors": "Cursor", "gtk": "GTK 3 apps",
               "gtk4": "GTK 4 apps", "shell": "Shell"}
 
@@ -106,6 +111,24 @@ CSS = """
   font-size: smaller;
   font-weight: bold;
 }
+button.apply-pill, menubutton.apply-pill > button {
+  min-height: 0;
+  padding: 4px 16px;
+  border-radius: 999px;
+  background-color: alpha(var(--accent-bg-color), 0.14);
+  color: var(--accent-color);
+  font-weight: bold;
+}
+menubutton.apply-pill > button { padding: 4px 10px 4px 16px; }
+button.apply-pill:hover, menubutton.apply-pill > button:hover {
+  background-color: alpha(var(--accent-bg-color), 0.22);
+}
+button.apply-pill:active, menubutton.apply-pill > button:active,
+menubutton.apply-pill > button:checked {
+  background-color: alpha(var(--accent-bg-color), 0.30);
+}
+.in-use-badge image { -gtk-icon-size: 12px; }
+.variant-list { min-width: 240px; }
 .sample-strip { margin: 4px 0; }
 .favorite-star { font-size: 1.4em; padding: 0; min-width: 34px; min-height: 34px; }
 """
@@ -1110,15 +1133,10 @@ class MainWindow(Adw.ApplicationWindow):
                             records: dict, appearance: core.Appearance,
                             system_state: dict | None = None) -> None:
         self._clear_installed_groups()
-        self._add_installed_group(self._make_appearance_group(appearance))
+        self._add_installed_group(self._make_appearance_group(appearance, themes))
         self._add_installed_group(self._make_looks_group(appearance))
         if self._updates:
             self._add_installed_group(self._make_updates_group(records))
-        if system_state is not None:
-            self._add_installed_group(self._make_system_group(system_state, themes))
-            if system_state.get("all_users"):
-                self._add_installed_group(
-                    self._make_all_users_group(system_state["all_users"], appearance))
 
         sections = (
             ("Icon Themes", "~/.local/share/icons",
@@ -1152,38 +1170,50 @@ class MainWindow(Adw.ApplicationWindow):
             row.add_suffix(browse)
             group.add(row)
             self._add_installed_group(group)
+
+        # whole-computer things come after your own themes
+        if system_state is not None:
+            self._add_installed_group(self._make_system_group(system_state, themes))
+            if system_state.get("all_users"):
+                self._add_installed_group(
+                    self._make_all_users_group(system_state["all_users"], appearance))
         self._installed_stack.set_visible_child_name("list")
 
     # --- current appearance ---
 
-    def _make_appearance_group(self, a: core.Appearance) -> Adw.PreferencesGroup:
-        group = Adw.PreferencesGroup(title="Current Appearance")
+    def _make_appearance_group(self, a: core.Appearance,
+                               themes: list[core.InstalledTheme]) -> Adw.PreferencesGroup:
+        group = Adw.PreferencesGroup(
+            title="Current Appearance",
+            description="Pick a theme for each part, or use Apply on any theme below.")
 
-        def row(title: str, value: str, reset_kind: str | None = None,
-                reset_label: str = "Reset") -> Adw.ActionRow:
+        def row(title: str, value: str) -> Adw.ActionRow:
             r = Adw.ActionRow(use_markup=False, title=title, subtitle=value)
             r.add_css_class("property")
-            if reset_kind:
-                b = Gtk.Button(label=reset_label, valign=Gtk.Align.CENTER)
-                b.add_css_class("flat")
-                b.set_tooltip_text("Go back to the default")
-                b.connect("clicked", lambda *_: self._reset_appearance(reset_kind))
-                r.add_suffix(b)
             group.add(r)
             return r
 
-        def is_custom(value: str) -> bool:
-            return value not in ("", "Adwaita")
+        def choices(role: str) -> list[core.InstalledTheme]:
+            if role == "icons":
+                fits = [t for t in themes if "icons" in t.kinds]
+            elif role == "cursors":
+                fits = [t for t in themes if "cursors" in t.kinds]
+            elif role == "gtk4":
+                fits = [t for t in themes if "gtk" in t.kinds and core.theme_has_gtk4(t.path)]
+            else:
+                fits = [t for t in themes if role in t.kinds]
+            unique = {t.dir_name: t for t in reversed(fits)}   # (~/.local wins)
+            return sorted(unique.values(), key=lambda t: t.dir_name.casefold())
 
-        row("Icons", a.icons or "Adwaita", "icons" if is_custom(a.icons) else None)
-        row("Cursor", a.cursors or "Adwaita",
-            "cursors" if is_custom(a.cursors) else None)
-        row("GTK 3 Apps", a.gtk or "Adwaita", "gtk" if is_custom(a.gtk) else None)
-        row("GTK 4 Apps", a.gtk4 or "Default (libadwaita)",
-            "gtk4" if a.gtk4 else None, reset_label="Revert")
+        self._add_chooser(group, "icons", "Icons", a.icons, choices("icons"))
+        self._add_chooser(group, "cursors", "Cursor", a.cursors, choices("cursors"))
+        self._add_chooser(group, "gtk", "GTK 3 Apps", a.gtk, choices("gtk"))
+        self._add_chooser(group, "gtk4", "GTK 4 Apps", a.gtk4, choices("gtk4"),
+                          default="Default (libadwaita)")
 
         if a.shell_status == "active":
-            row("Shell", a.shell or "Default", "shell" if a.shell else None)
+            self._add_chooser(group, "shell", "Shell", a.shell, choices("shell"),
+                              default="Default")
         elif a.shell_status in ("disabled", "error"):
             r = row("Shell", "Needs the User Themes extension, which is turned off"
                     if a.shell_status == "disabled" else
@@ -1217,15 +1247,57 @@ class MainWindow(Adw.ApplicationWindow):
             r.add_suffix(b)
         return group
 
-    def _reset_appearance(self, kind: str) -> None:
-        def done(previous: dict) -> None:
-            self._undo_toast(f"{ROLE_TITLE[kind]} back to default"
-                             + (" — restart apps to see it" if kind == "gtk4" else ""),
-                             previous)
-            self._refresh_installed()
+    def _add_chooser(self, group: Adw.PreferencesGroup, role: str, title: str,
+                     current: str, options: list[core.InstalledTheme],
+                     default: str = "Adwaita (Default)") -> None:
+        """A dropdown row that switches one part of the appearance: picking
+        a theme applies it right away (with Undo)."""
+        if role in ("icons", "cursors", "gtk") and current == "Adwaita":
+            current = ""
+        names = [t.dir_name for t in options]
+        if role in ("icons", "cursors", "gtk"):
+            names = [n for n in names if n != "Adwaita"]
+        if current and current not in names:   # e.g. one that came with the system
+            names.append(current)
+        by_name = {t.dir_name: t for t in options}
+        labels = [default] + names
+        values = [""] + names
 
-        self._run_bg(lambda: core.apply_roles({kind: ""}), done,
-                     on_error=lambda msg: self._alert("Couldn't reset", msg))
+        r = Adw.ComboRow(use_markup=False, title=title,
+                         model=Gtk.StringList.new(labels),
+                         enable_search=len(labels) > 8)
+        r.set_expression(Gtk.PropertyExpression.new(Gtk.StringObject, None, "string"))
+        r.set_selected(values.index(current))
+        if not names:
+            r.set_subtitle("Install one from Browse to pick it here")
+
+        def put_back() -> None:
+            r.handler_block(handler)
+            r.set_selected(values.index(current))
+            r.handler_unblock(handler)
+
+        def on_selected(*_args) -> None:
+            value = values[r.get_selected()]
+            if value == current:
+                return
+            if role == "gtk4" and value:
+                self._confirm_gtk4(by_name[value], on_cancel=put_back)
+                return
+            def done(previous: dict) -> None:
+                self._undo_toast(f"{ROLE_DONE[role]} set to “{value}”" if value else
+                                 f"{ROLE_TITLE[role]} back to default"
+                                 + (" — restart apps to see it" if role == "gtk4" else ""),
+                                 previous)
+                self._refresh_installed()
+
+            def failed(message: str) -> None:
+                put_back()
+                self._alert("Couldn't apply the theme", message)
+
+            self._run_bg(lambda: core.apply_roles({role: value}), done, on_error=failed)
+
+        handler = r.connect("notify::selected", on_selected)
+        group.add(r)
 
     def _undo_toast(self, text: str, previous: dict) -> None:
         """A toast with Undo, which puts back the appearance in ``previous``
@@ -1382,14 +1454,12 @@ class MainWindow(Adw.ApplicationWindow):
         for look in looks:
             row = Adw.ActionRow(use_markup=False, title=look.name, subtitle=look.summary())
             if self._look_in_use(look, appearance):
-                badge = Gtk.Label(label="In Use", valign=Gtk.Align.CENTER)
-                badge.add_css_class("in-use-badge")
-                row.add_suffix(badge)
+                row.add_suffix(self._in_use_badge())
             else:
-                apply_button = Gtk.Button(label="Apply", valign=Gtk.Align.CENTER)
-                apply_button.add_css_class("flat")
+                apply_button = self._apply_pill()
                 apply_button.connect("clicked", lambda *_b, x=look: self._apply_look(x))
                 row.add_suffix(apply_button)
+                row.set_activatable_widget(apply_button)
             row.add_suffix(self._menu_button([
                 ("Copy Sharing Code", lambda x=look: self._share_look(x)),
                 ("Delete", lambda x=look: self._delete_look(x)),
@@ -1397,15 +1467,30 @@ class MainWindow(Adw.ApplicationWindow):
             group.add(row)
         return group
 
-    def _menu_button(self, items: list[tuple[str, object]]) -> Gtk.MenuButton:
-        """A ⋮ button with a popover of plain actions."""
+    def _menu_button(self, items: list) -> Gtk.MenuButton:
+        """A ⋮ button with a popover of plain actions.
+
+        Each item is ``(label, callback)``, or ``(label, callback, style)``
+        where style is "destructive"; a ``None`` callback shows the item
+        greyed out, and a ``None`` item is a separator.
+        """
         popover = Gtk.Popover()
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        for label, callback in items:
+        for entry in items:
+            if entry is None:
+                if box.get_first_child() is not None:
+                    box.append(Gtk.Separator(margin_top=3, margin_bottom=3))
+                continue
+            label, callback, *style = entry
             item = Gtk.Button(label=label)
             item.add_css_class("flat")
             item.get_child().set_xalign(0)
-            item.connect("clicked", lambda *_b, c=callback: (popover.popdown(), c()))
+            if "destructive" in style:
+                item.add_css_class("error")
+            if callback is None:
+                item.set_sensitive(False)
+            else:
+                item.connect("clicked", lambda *_b, c=callback: (popover.popdown(), c()))
             box.append(item)
         popover.set_child(box)
         button = Gtk.MenuButton(icon_name="view-more-symbolic", popover=popover,
@@ -1793,22 +1878,13 @@ class MainWindow(Adw.ApplicationWindow):
             row = Adw.ActionRow(use_markup=False, title=theme.dir_name,
                                 subtitle=" + ".join(core.KIND_LABELS[k] for k in core.KIND_ORDER
                                                     if k in theme.kinds))
-            if used:
-                label = Gtk.Label(label="In Use", valign=Gtk.Align.CENTER)
-                label.add_css_class("in-use-badge")
-                row.add_suffix(label)
-            widget = self._make_apply_widget(theme, used)
-            if widget is not None:
-                row.add_suffix(widget)
-            remove = Gtk.Button(icon_name="user-trash-symbolic", valign=Gtk.Align.CENTER)
-            remove.add_css_class("flat")
-            remove.set_sensitive(not used)
-            remove.set_tooltip_text("In use — apply another theme first" if used
-                                    else f"Remove {theme.dir_name} for all users")
-            remove.connect("clicked", lambda *_b, t=theme: self._system_action(
-                [{"op": "remove", "kind": t.area, "name": t.dir_name}],
-                f"Removing {t.dir_name}…", f"Removed {t.dir_name}",
-                after=lambda: system.forget(f"{t.area}/{t.dir_name}")))
+            remove = (("Remove (In Use)", None, "destructive") if used else
+                      ("Remove for All Users…", lambda t=theme: self._system_action(
+                          [{"op": "remove", "kind": t.area, "name": t.dir_name}],
+                          f"Removing {t.dir_name}…", f"Removed {t.dir_name}",
+                          after=lambda: system.forget(f"{t.area}/{t.dir_name}")),
+                       "destructive"))
+            self._add_theme_actions(row, theme, used, [remove])
             group.add(row)
         return group
 
@@ -1818,7 +1894,8 @@ class MainWindow(Adw.ApplicationWindow):
         self._run_bg(lambda: core.fetch_product(product_id),
                      lambda product: self._show_product(core.summary_of(product)))
 
-    def _family_menu(self, family: core.ThemeFamily) -> Gtk.Widget | None:
+    def _family_items(self, family: core.ThemeFamily) -> list:
+        """The pack-related ⋮ menu items for a family."""
         keys = [t.key for t in family.themes if not t.legacy]
         items = []
         if family.product_id:
@@ -1832,7 +1909,7 @@ class MainWindow(Adw.ApplicationWindow):
         elif keys:
             items.append(("Find Its Pack on gnome-look.org…",
                           lambda: self._link_dialog(family)))
-        return self._menu_button(items) if items else None
+        return items
 
     def _link_dialog(self, family: core.ThemeFamily) -> None:
         keys = [t.key for t in family.themes if not t.legacy]
@@ -1941,6 +2018,65 @@ class MainWindow(Adw.ApplicationWindow):
 
     # --- theme rows ---
 
+    def _apply_pill(self, label: str = "Apply") -> Gtk.Button:
+        button = Gtk.Button(label=label, valign=Gtk.Align.CENTER)
+        button.add_css_class("apply-pill")
+        return button
+
+    def _in_use_badge(self) -> Gtk.Widget:
+        box = Gtk.Box(spacing=4, valign=Gtk.Align.CENTER)
+        box.add_css_class("in-use-badge")
+        box.append(Gtk.Image(icon_name="object-select-symbolic"))
+        box.append(Gtk.Label(label="In Use"))
+        return box
+
+    def _primary_roles(self, theme: core.InstalledTheme) -> list[str]:
+        """What Apply does for a theme, by the section it's listed in:
+        icon themes become the icon theme, cursor themes the cursor, and
+        GTK/Shell themes take over both GTK 3 apps and the Shell."""
+        if "icons" in theme.kinds:
+            return ["icons"]
+        if theme.kinds == {"cursors"}:
+            return ["cursors"]
+        roles = []
+        if "gtk" in theme.kinds:
+            roles.append("gtk")
+        if "shell" in theme.kinds and self._appearance.shell_status == "active":
+            roles.append("shell")
+        return roles
+
+    def _fully_in_use(self, theme: core.InstalledTheme, used: set[str]) -> bool:
+        primary = self._primary_roles(theme)
+        return bool(used) and all(r in used for r in primary)
+
+    def _apply_primary(self, theme: core.InstalledTheme) -> None:
+        roles = self._primary_roles(theme)
+        if len(roles) == 1:
+            self._apply_role(roles[0], theme)
+            return
+        names = [ROLE_SHORT[r] for r in roles]
+
+        def done(previous: dict) -> None:
+            self._undo_toast(f"{' and '.join(names)} now use “{theme.dir_name}”", previous)
+            self._refresh_installed()
+
+        self._run_bg(lambda: core.apply_roles({r: theme.dir_name for r in roles}), done,
+                     on_error=lambda msg: self._alert("Couldn't apply the theme", msg))
+
+    def _remove_items(self, removable: list[core.InstalledTheme],
+                      used: list[core.InstalledTheme], title: str) -> list:
+        if not removable:
+            return [("Remove (In Use)", None, "destructive")]
+        if len(removable) == 1 and not used:
+            theme = removable[0]
+            return [("Remove", lambda: self._remove_themes([theme.path], theme.dir_name),
+                     "destructive")]
+        label = (f"Remove All {len(removable)}…" if not used
+                 else f"Remove {len(removable)} Unused…")
+        return [(label, lambda: self._confirm_remove(
+            [t.path for t in removable], title, keep=[t.dir_name for t in used]),
+            "destructive")]
+
     def _make_family_row(self, family: core.ThemeFamily,
                          appearance: core.Appearance) -> Gtk.Widget:
         if len(family.themes) == 1:
@@ -1955,30 +2091,57 @@ class MainWindow(Adw.ApplicationWindow):
 
         # (Not the ones the theme in use inherits from or links into.)
         removable = [t for t in family.themes if not appearance.uses(t) and not appearance.needed_by(t)]
-        if removable:
-            label = (f"Remove All {len(removable)}" if not used
-                     else f"Remove {len(removable)} Unused")
-            remove_all = Gtk.Button(
-                child=Adw.ButtonContent(icon_name="user-trash-symbolic", label=label),
-                valign=Gtk.Align.CENTER,
-            )
-            remove_all.add_css_class("flat")
-            remove_all.connect(
-                "clicked", lambda *_b: self._confirm_remove(
-                    [t.path for t in removable], family.title,
-                    keep=[t.dir_name for t in used]))
+        items = self._family_items(family) + [None] + self._remove_items(
+            removable, used, family.title)
         # (an expander row shows suffixes in reverse order: the menu goes
         # first so it ends up last, like on the other rows)
-        menu = self._family_menu(family)
-        if menu is not None:
-            expander.add_suffix(menu)
-        if removable:
-            expander.add_suffix(remove_all)
+        expander.add_suffix(self._menu_button(items))
+        picker = self._variant_picker(family, appearance)
+        if picker is not None:
+            expander.add_suffix(picker)
         if family.product_id in self._updates:
             expander.add_suffix(self._update_badge())
         for theme in family.themes:
             expander.add_row(self._make_theme_row(theme, appearance))
         return expander
+
+    def _variant_picker(self, family: core.ThemeFamily,
+                        appearance: core.Appearance) -> Gtk.Widget | None:
+        """Apply ▾ on a family: pick which variant to use, without having
+        to open the family first."""
+        variants = [t for t in family.themes if self._primary_roles(t)]
+        if not variants:
+            return None
+        popover = Gtk.Popover()
+        popover.add_css_class("menu")
+        listbox = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        listbox.add_css_class("navigation-sidebar")
+        listbox.add_css_class("variant-list")
+        for theme in variants:
+            box = Gtk.Box(spacing=12)
+            box.append(Gtk.Label(label=theme.dir_name, xalign=0, hexpand=True))
+            check = Gtk.Image(icon_name="object-select-symbolic")
+            check.set_opacity(1 if self._fully_in_use(theme, appearance.uses(theme)) else 0)
+            box.append(check)
+            row = Gtk.ListBoxRow(child=box)
+            row.theme = theme
+            listbox.append(row)
+
+        def on_activated(_listbox, row) -> None:
+            popover.popdown()
+            if not self._fully_in_use(row.theme, self._appearance.uses(row.theme)):
+                self._apply_primary(row.theme)
+
+        listbox.connect("row-activated", on_activated)
+        scroller = Gtk.ScrolledWindow(child=listbox, propagate_natural_height=True,
+                                      max_content_height=360,
+                                      hscrollbar_policy=Gtk.PolicyType.NEVER)
+        popover.set_child(scroller)
+        button = Gtk.MenuButton(popover=popover, valign=Gtk.Align.CENTER,
+                                always_show_arrow=True, label="Apply")
+        button.add_css_class("apply-pill")
+        button.set_tooltip_text("Choose a variant to use")
+        return button
 
     def _update_badge(self) -> Gtk.Widget:
         badge = Gtk.Label(label="Update", valign=Gtk.Align.CENTER)
@@ -2007,29 +2170,36 @@ class MainWindow(Adw.ApplicationWindow):
 
         if family is not None and family.product_id in self._updates:
             row.add_suffix(self._update_badge())
-        if used:
-            badge = Gtk.Label(label="In Use", valign=Gtk.Align.CENTER)
-            badge.add_css_class("in-use-badge")
-            row.add_suffix(badge)
-        apply_widget = self._make_apply_widget(theme, used)
-        if apply_widget is not None:
-            row.add_suffix(apply_widget)
-
-        remove_button = Gtk.Button(icon_name="user-trash-symbolic",
-                                   valign=Gtk.Align.CENTER)
-        remove_button.add_css_class("flat")
-        if used:
-            remove_button.set_sensitive(False)
-            remove_button.set_tooltip_text("In use — apply another theme first")
-        else:
-            remove_button.set_tooltip_text(f"Remove {theme.dir_name}")
-            remove_button.connect(
-                "clicked", lambda *_b: self._remove_themes([theme.path], theme.dir_name))
-        row.add_suffix(remove_button)
-        menu = self._family_menu(family) if family is not None else None
-        if menu is not None:
-            row.add_suffix(menu)
+        extra = self._family_items(family) if family is not None else []
+        needed = used or appearance.needed_by(theme)
+        extra += [None] + self._remove_items([] if needed else [theme],
+                                             [theme] if needed else [], theme.dir_name)
+        self._add_theme_actions(row, theme, used, extra)
         return row
+
+    def _add_theme_actions(self, row: Adw.ActionRow, theme: core.InstalledTheme,
+                           used: set[str], extra: list | None = None,
+                           suggested: bool = False) -> None:
+        """One obvious Apply (or In Use) on the row — clicking the row does
+        it too — and a ⋮ menu with everything else the theme can do."""
+        primary = self._primary_roles(theme)
+        if self._fully_in_use(theme, used):
+            row.add_suffix(self._in_use_badge())
+        elif primary:
+            if suggested:
+                apply_button = Gtk.Button(label="Apply", valign=Gtk.Align.CENTER)
+                apply_button.add_css_class("suggested-action")
+            else:
+                apply_button = self._apply_pill()
+            apply_button.set_tooltip_text(APPLY_TIPS.get(tuple(primary), ""))
+            apply_button.connect("clicked", lambda *_: self._apply_primary(theme))
+            row.add_suffix(apply_button)
+            row.set_activatable_widget(apply_button)
+        items = [(ROLE_LABELS[r], lambda r=r: self._apply_role(r, theme))
+                 for r in self._roles_for(theme) if r not in primary and r not in used]
+        items += [None] + (extra or [])
+        if any(item is not None for item in items):
+            row.add_suffix(self._menu_button(items))
 
     # --- applying ---
 
@@ -2042,33 +2212,6 @@ class MainWindow(Adw.ApplicationWindow):
             if SYSTEM_OK:
                 roles.append("gdm")
         return roles
-
-    def _make_apply_widget(self, theme: core.InstalledTheme,
-                           used: set[str]) -> Gtk.Widget | None:
-        """An Apply button, or an Apply menu when a theme can do several things."""
-        roles = [r for r in self._roles_for(theme) if r not in used]
-        if not roles:
-            return None
-        if len(roles) == 1:
-            button = Gtk.Button(label="Apply", valign=Gtk.Align.CENTER)
-            button.add_css_class("flat")
-            button.set_tooltip_text(ROLE_LABELS[roles[0]])
-            button.connect("clicked", lambda *_: self._apply_role(roles[0], theme))
-            return button
-
-        popover = Gtk.Popover()
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        for role in roles:
-            item = Gtk.Button(label=ROLE_LABELS[role])
-            item.add_css_class("flat")
-            item.get_child().set_xalign(0)
-            item.connect("clicked", lambda *_b, r=role: (popover.popdown(),
-                                                         self._apply_role(r, theme)))
-            box.append(item)
-        popover.set_child(box)
-        menu = Gtk.MenuButton(label="Apply", popover=popover, valign=Gtk.Align.CENTER)
-        menu.add_css_class("flat")
-        return menu
 
     def _apply_role(self, role: str, theme: core.InstalledTheme) -> None:
         if role == "gtk4":
@@ -2085,13 +2228,13 @@ class MainWindow(Adw.ApplicationWindow):
         self._run_bg(lambda: core.apply_roles({role: theme.dir_name}), done,
                      on_error=lambda msg: self._alert("Couldn't apply the theme", msg))
 
-    def _confirm_gtk4(self, theme: core.InstalledTheme) -> None:
+    def _confirm_gtk4(self, theme: core.InstalledTheme, on_cancel=None) -> None:
         body = (
             "Modern GNOME apps (libadwaita) ignore the GTK theme setting. This "
             f"copies “{theme.dir_name}”’s GTK 4 styles into ~/.config/gtk-4.0 "
             "so they follow it too.\n\n"
-            "• Anything already there is backed up — revert any time from "
-            "Current Appearance.\n"
+            "• Anything already there is backed up — put it back any time "
+            "with Current Appearance ▸ GTK 4 Apps ▸ Default.\n"
             "• Some apps may look broken; that's the theme, not the app.\n"
             "• Restart open apps to see it. Flatpak apps follow it once "
             "Current Appearance ▸ Flatpak Apps is on."
@@ -2113,8 +2256,10 @@ class MainWindow(Adw.ApplicationWindow):
 
         def on_response(_dialog, response: str) -> None:
             if response == "apply":
-                self._run_bg(work, done, on_error=lambda msg: self._alert(
-                    "Couldn't apply the theme", msg))
+                self._run_bg(work, done, on_error=lambda msg: (
+                    on_cancel and on_cancel(), self._alert("Couldn't apply the theme", msg)))
+            elif on_cancel is not None:
+                on_cancel()
 
         dialog.connect("response", on_response)
         dialog.present(self)
@@ -2959,11 +3104,7 @@ class MainWindow(Adw.ApplicationWindow):
                                         ("icons", "cursors", "gtk", "shell")
                                         if k in theme.kinds)
                              + (" · in use" if used else ""))
-            widget = self._make_apply_widget(theme, used)
-            if widget is not None:
-                widget.remove_css_class("flat")
-                widget.add_css_class("suggested-action")
-                row.add_suffix(widget)
+            self._add_theme_actions(row, theme, used, suggested=True)
             self._done_group.add(row)
             self._done_rows.append(row)
 
