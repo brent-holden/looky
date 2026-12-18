@@ -22,6 +22,13 @@ finish-args:
   # ~/.config/gtk-4.0 (with a backup and one-click revert).
   - --filesystem=xdg-config/gtk-4.0:create
 
+  # Optional "Flatpak Apps" switch: adds read-only access to the GTK themes
+  # and GTK 4 styles to Flatpak's global user override (the file
+  # `flatpak override --user` writes). Broad: anything that can write
+  # there can grant Flatpak apps — Looky included — any permission. Looky
+  # only ever adds or removes those two entries (see flatpak_apps.py).
+  - --filesystem=xdg-data/flatpak/overrides:create
+
   # Shell themes: check / turn on the User Themes extension.
   - --talk-name=org.gnome.Shell.Extensions
 

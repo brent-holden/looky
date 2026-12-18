@@ -23,6 +23,9 @@
       <li>Icons, cursors, GTK themes and GNOME Shell themes</li>
       <li>Optionally restyle modern GTK 4 apps too, with one-click revert</li>
       <li>Manage what's installed: variants are grouped, removal can be undone</li>
+      <li>Update notices when a pack changes on gnome-look.org</li>
+      <li>Saved looks: switch your whole appearance in one click, or share it as a code</li>
+      <li>Favorites, previews before installing, and themes from GitHub releases</li>
       <li>Archives are unpacked safely and nothing in them is ever run</li>
     </ul>
   </description>
@@ -67,6 +70,11 @@
   <content_rating type="oars-1.1"/>
 
   <releases>
+    <release version="1.6.0" date="2026-12-18">
+      <description>
+        <p>Update notices: Looky tells you when a pack you installed has changed on gnome-look.org, and updates it in one click. Saved looks: keep your whole appearance (icons, cursor, GTK and Shell theme) under a name, switch back in one click, and share it as a code that installs the same themes elsewhere. Favorites, Install and Apply, Undo after applying or resetting a theme, icon and cursor previews before installing, linking themes installed some other way to their pack, themes from GitHub releases, and an option to let Flatpak apps use your GTK theme.</p>
+      </description>
+    </release>
     <release version="1.5.3" date="2026-12-12">
       <description>
         <p>Fixes found in a code review: Undo no longer loses a theme removed right after Looky starts; a pack can't replace the shared hicolor icon folder; downloaded archives are no longer copied into installed themes; two themes with the same folder name in a pack no longer overwrite each other; dropping a file during an install no longer mixes packs; Cancel always works; network failures no longer leave the gallery spinning; cut-off downloads and damaged archives are reported clearly; installing during the undo window keeps pack records; themes the one in use inherits from can't be removed; failed previews load again later.</p>

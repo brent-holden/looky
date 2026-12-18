@@ -10,9 +10,13 @@ be applied right from Looky.
 - **Browse a gallery** with preview screenshots, ratings and download
   counts. Switch between *Icon Themes*, *Cursor Themes*, *GTK Themes*
   and *Shell Themes*; sort by rating, newest or name; search.
-- **Install with one click.** Looky works out what each folder in a pack
-  is by looking inside it, so one pack can hold several kinds (Orchis
-  ships GTK + Shell themes in each variant):
+- **Favorites:** star a pack on its page; *★ Favorites* in the category
+  list shows the ones you starred (searchable, sortable, offline).
+- **Install with one click,** or *Install ▸ Install and Apply*. Looky
+  works out what each folder in a pack is by looking inside it, so one
+  pack can hold several kinds (Orchis ships GTK + Shell themes in each
+  variant). Before installing you see a few of each icon theme's icons
+  and cursor theme's cursors, and can pick one to apply right away:
 
   | Kind | Installed to | Applied via |
   |---|---|---|
@@ -34,8 +38,39 @@ be applied right from Looky.
   with **Undo** for 10 seconds — or apply any of them. Themes in use and
   `hicolor` are protected. Themes in the older `~/.themes` folder are
   listed too.
-- **Also:** paste a gnome-look.org link (menu ▸ *Install from link…*),
-  or pick / drop a downloaded `.tar.gz`, `.tar.xz`, `.zip` or `.7z`.
+  Applying or resetting a theme shows **Undo** for 10 seconds too.
+- **Updates:** Looky remembers which file of a pack it installed (by the
+  checksum gnome-look.org publishes) and checks once per session whether
+  the pack still offers it. Changed packs get an *Update* badge, and are
+  listed under *Updates Available* with *Update* / *Update All*: that
+  downloads the pack again and replaces the same theme folders. Themes
+  installed before 1.6 are compared by date instead.
+- **Saved looks:** *Saved Looks ▸ Save Current…* keeps your icon, cursor,
+  GTK 3, GTK 4 and Shell theme under a name; *Apply* switches back to all
+  of them at once (with Undo). *⋮ ▸ Copy Sharing Code* gives a `looky1-…`
+  code; anyone can paste it into *Import…* (or menu ▸ *Import a shared
+  look…*, or drop it on the window) to get the same look — themes they
+  don't have are downloaded from the same gnome-look.org packs first. A
+  code holds only theme names and public gnome-look.org pack IDs and file
+  names.
+- **Themes installed some other way** can be linked to their pack (*⋮ ▸
+  Find Its Pack on gnome-look.org…*), so they get its page and update
+  notices; *Unlink from Pack* undoes it.
+- **Flatpak apps** already use your icon and cursor theme. The *Flatpak
+  Apps* switch under Current Appearance lets them use your GTK theme and
+  GTK 4 styles too, by adding read-only `xdg-data/themes` and
+  `xdg-config/gtk-4.0` to Flatpak's global user override (what
+  `flatpak override --user --filesystem=…` does). Turning it off removes
+  exactly those two entries; nothing else in that file is touched.
+- **Also:** paste a gnome-look.org or GitHub link (menu ▸ *Install from
+  link…*), or pick / drop a downloaded `.tar.gz`, `.tar.xz`, `.zip` or
+  `.7z`.
+- **GitHub:** packs whose files only live on GitHub (the gnome-look page
+  shows *Get from GitHub*), and GitHub project links, offer the latest
+  release's files and its source archive — or the default branch's
+  archive if there are no releases. Nothing is cloned or run: packs with
+  ready-made theme folders install, ones that need the author's build
+  script are refused, as with any other archive.
 
 > **Tip:** GNOME Tweaks only scans for themes when it starts — close
 > and reopen it after installing something new.
@@ -102,9 +137,20 @@ data folder.
 | `--filesystem=xdg-data/themes:create` | GTK and Shell themes (`~/.local/share/themes`) |
 | `--filesystem=~/.themes` | list and remove themes in the older location |
 | `--filesystem=xdg-config/gtk-4.0:create` | optional *Use for GTK 4 apps* (with backup) |
+| `--filesystem=xdg-data/flatpak/overrides:create` | optional *Flatpak Apps* switch (see below) |
 | `--filesystem=xdg-run/dconf`, `~/.config/dconf:ro`, `--talk-name=ca.desrt.dconf` | read and apply the appearance settings |
 | `--talk-name=org.gnome.Shell.Extensions` | check / turn on the User Themes extension |
 | `--talk-name=org.gnome.tweaks` | the *Open GNOME Tweaks* button (D-Bus activation only) |
+
+The overrides permission is broad: whatever can write Flatpak's override
+files can give any Flatpak app — Looky included — any permission
+(Flatseal needs the same one). Looky only reads that folder to show the
+switch, and writes only the `filesystems` key of the `global` file, to add
+or remove its two read-only entries. If you'd rather not grant it, remove
+it with Flatseal or `flatpak override --user
+--nofilesystem=xdg-data/flatpak/overrides io.github.brent_holden.Looky`;
+Looky then hides the switch (it checks its own sandbox permissions), and
+everything else works.
 
 The GNOME runtime has no dconf GSettings backend, so the manifest
 bundles just that module (built from dconf 51.0), plus a copy of the
@@ -145,6 +191,14 @@ Archives and remote data are untrusted input and are treated that way:
 - downloads and decompressed sizes are capped;
 - preview images are only fetched from `*.pling.com` hosts and capped in
   size;
+- GitHub downloads only come from `github.com` / `codeload.github.com`
+  links the GitHub API hands out, and go through the same extraction
+  rules; API replies are size-capped;
+- sharing codes are decompressed with a size cap and every name in them
+  is checked (plain folder names, numeric pack IDs) before use;
+- review-page previews only read `.svg` / `.png` icons and cursor files
+  that resolve inside the pack, with size caps; the cursor reader is a
+  small bounds-checked parser;
 - installed files get normal `644/755` permissions — executable bits are
   stripped, and nothing from a pack is ever run (packs that only contain
   a build script are recognised and refused);
@@ -173,12 +227,20 @@ flatpak/
   publish-repo.sh                  publish to the Flatpak repository on GitHub Pages
   looky.sh                         /app/bin launcher
 src/looky/
-  core.py                 fetch / download / detect / install / manage (GUI-free)
+  core.py                 fetch / download / detect / install / manage / updates (GUI-free)
+  library.py              favorites, saved looks, sharing codes
+  github.py               files from GitHub releases (never cloned or run)
+  previews.py             sample icons and cursors for the review page
+  flatpak_apps.py         the "Flatpak Apps" override switch
   main.py                 GTK 4 + libadwaita UI
 tests/
   test_core.py            core logic end to end, incl. real downloads (fake home)
   test_gui_smoke.py       builds the window, checks the main menu, loads the gallery
   test_gui_manage.py      remove → undo → purge through the UI (fake home)
+  test_features.py        updates, looks, sharing codes, favorites, previews,
+                          GitHub links, Flatpak override (offline, fake home)
+  test_gui_features.py    update badges, looks, favorites, review previews,
+                          apply after installing (offline, fake home)
   render_screenshot.py    renders the window to a PNG for visual checks
 ```
 
