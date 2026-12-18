@@ -77,6 +77,11 @@
   <content_rating type="oars-1.1"/>
 
   <releases>
+    <release version="1.8.0" date="2026-12-18">
+      <description>
+        <p>Applying installed themes is now obvious. Current Appearance has a dropdown for icons, cursor, GTK 3, GTK 4 and Shell: pick an installed theme and it's applied. Every theme has a clear Apply button (or click the row), theme families get an Apply menu to pick a variant without opening them, and the theme in use shows In Use. Remove and less common options moved into each theme's ⋮ menu, and your themes are listed before the whole-computer sections.</p>
+      </description>
+    </release>
     <release version="1.7.1" date="2026-12-18">
       <description>
         <p>Fixes theme installs failing with “read-only file system” in the Flatpak after turning on the Flatpak Apps switch: the switch now keeps Looky's own access to its theme folders, and Looky repairs this at startup (restart it once if it asks). Errors when writing themes now say what went wrong.</p>
