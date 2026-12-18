@@ -70,6 +70,11 @@
   <content_rating type="oars-1.1"/>
 
   <releases>
+    <release version="1.7.0" date="2026-12-18">
+      <description>
+        <p>Run from source, Looky now also installs and applies boot menu (GRUB) themes, boot splash (Plymouth) themes and login screen (GDM) themes, and can install themes for all users. Each change asks for an administrator password, is backed up first, and can be restored in one click. The Flatpak keeps its sandbox and is unchanged.</p>
+      </description>
+    </release>
     <release version="1.6.0" date="2026-12-18">
       <description>
         <p>Update notices: Looky tells you when a pack you installed has changed on gnome-look.org, and updates it in one click. Saved looks: keep your whole appearance (icons, cursor, GTK and Shell theme) under a name, switch back in one click, and share it as a code that installs the same themes elsewhere. Favorites, Install and Apply, Undo after applying or resetting a theme, icon and cursor previews before installing, linking themes installed some other way to their pack, themes from GitHub releases, and an option to let Flatpak apps use your GTK theme.</p>

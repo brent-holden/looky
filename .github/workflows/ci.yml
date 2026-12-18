@@ -21,7 +21,8 @@ jobs:
             python3 python3-gi python3-gi-cairo python3-cairo python3-pyflakes \
             gir1.2-gtk-4.0 gir1.2-adw-1 gir1.2-graphene-1.0 gir1.2-gdkpixbuf-2.0 \
             libarchive13t64 libglib2.0-bin dconf-gsettings-backend \
-            xvfb xauth desktop-file-utils appstream ca-certificates git >/dev/null
+            xvfb xauth desktop-file-utils appstream ca-certificates git \
+            libglib2.0-dev-bin >/dev/null
       - uses: actions/checkout@v4
       - name: Lint (pyflakes)
         run: python3 -m pyflakes src tests
@@ -40,3 +41,10 @@ jobs:
         run: python3 -I tests/test_features.py
       - name: GUI feature test (badges, looks, favorites, previews, apply after install)
         run: xvfb-run -a python3 -I tests/test_gui_features.py
+      # The root helper only redirects paths under a fake system folder
+      # when it is *not* root, so these run as a normal user.
+      - name: System theme tests (root helper on a fake system, as a normal user)
+        run: |
+          useradd -m tester
+          runuser -u tester -- python3 -I tests/test_system.py
+          runuser -u tester -- xvfb-run -a python3 -I tests/test_gui_system.py

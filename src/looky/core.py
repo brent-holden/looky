@@ -54,6 +54,7 @@ __all__ = [
     "InstallSource",
     "InstalledTheme",
     "KIND_LABELS",
+    "KIND_ORDER",
     "PAGE_SIZE",
     "PRODUCT_CATEGORIES",
     "PROTECTED_THEMES",
@@ -146,7 +147,10 @@ PRODUCT_CATEGORIES = (
     ("134", "Shell Themes"),
 )
 # What a theme folder can be.  One folder may be several (Orchis: gtk+shell).
-KIND_LABELS = {"icons": "Icons", "cursors": "Cursors", "gtk": "GTK", "shell": "Shell"}
+KIND_LABELS = {"icons": "Icons", "cursors": "Cursors", "gtk": "GTK", "shell": "Shell",
+               "grub": "Boot menu (GRUB)", "plymouth": "Boot splash (Plymouth)",
+               "gdm": "Login screen (GDM)"}
+KIND_ORDER = ("icons", "cursors", "gtk", "shell", "grub", "plymouth", "gdm")
 # (OCS sortmode, label) — the API silently falls back to "new" for
 # anything else, so only these three actually work.
 SORT_MODES = (
@@ -255,8 +259,16 @@ class IconTheme:
 
     @property
     def target(self) -> str:
-        """Which folder it installs into: "icons" or "themes"."""
+        """Where it installs: "icons" or "themes" (the user's folders), or
+        "grub", "plymouth" or "gdm" (system-wide, needs root)."""
+        for kind in ("grub", "plymouth", "gdm"):
+            if kind in self.kinds:
+                return kind
         return "themes" if self.kinds & {"gtk", "shell"} else "icons"
+
+    @property
+    def system_only(self) -> bool:
+        return self.target in ("grub", "plymouth", "gdm")
 
     @property
     def key(self) -> str:
@@ -1038,6 +1050,9 @@ def theme_kinds(directory: Path) -> frozenset:
     ``[Icon Theme]`` section that lists icon directories.
     """
     kinds = set()
+    system = _system_kind(directory)
+    if system:
+        return frozenset({system})
     if any((directory / v / "gtk.css").is_file() for v in ("gtk-3.0", "gtk-4.0")):
         kinds.add("gtk")
     if (directory / "gnome-shell" / "gnome-shell.css").is_file():
@@ -1052,6 +1067,49 @@ def theme_kinds(directory: Path) -> frozenset:
         ).strip():
             kinds.add("icons")
     return frozenset(kinds)
+
+
+_GRUB_MARKERS = ("+ boot_menu", "desktop-image", "title-text", "+boot_menu")
+
+
+def _system_kind(directory: Path) -> str | None:
+    """"grub", "plymouth" or "gdm" for boot/login themes, else None."""
+    theme_txt = directory / "theme.txt"
+    if theme_txt.is_file():
+        try:
+            head = theme_txt.read_text(encoding="utf-8", errors="replace")[:20000]
+        except OSError:
+            head = ""
+        if any(m in head for m in _GRUB_MARKERS):
+            return "grub"
+    try:
+        entries = list(os.scandir(directory))
+    except OSError:
+        return None
+    for entry in entries:
+        if not entry.is_file(follow_symlinks=False):
+            continue
+        if entry.name.endswith(".plymouth"):
+            parser = _read_index(Path(entry.path))
+            if parser is not None and parser.has_section("Plymouth Theme"):
+                return "plymouth"
+        if entry.name.endswith(".gresource"):
+            try:
+                with open(entry.path, "rb") as fh:
+                    if fh.read(8) == b"GVariant":
+                        return "gdm"
+            except OSError:
+                pass
+    return None
+
+
+def plymouth_name(directory: Path) -> str | None:
+    """A boot splash must be installed under its .plymouth file's name."""
+    for path in sorted(directory.glob("*.plymouth")):
+        parser = _read_index(path)
+        if parser is not None and parser.has_section("Plymouth Theme"):
+            return path.stem
+    return None
 
 
 def theme_display_name(directory: Path) -> str:
@@ -1092,7 +1150,11 @@ def find_themes(root: Path, fallback_name: str | None = None) -> list[IconTheme]
         kinds = theme_kinds(directory)
         if kinds:
             display = theme_display_name(directory)
-            if directory != root:
+            if "plymouth" in kinds and _safe_dir_name(plymouth_name(directory) or "") == \
+                    (plymouth_name(directory) or ""):
+                install = plymouth_name(directory)   # its files refer to that folder
+                display = install if display == directory.name else display
+            elif directory != root:
                 install = directory.name
             elif display != directory.name:
                 install = _safe_dir_name(display)
