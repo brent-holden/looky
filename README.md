@@ -75,14 +75,42 @@ be applied right from Looky.
 > **Tip:** GNOME Tweaks only scans for themes when it starts — close
 > and reopen it after installing something new.
 
-### Not included: login screen (GDM) themes
+### Boot and login screen themes
 
-On current GNOME, theming the login screen means replacing gnome-shell's
-own theme file in `/usr` as root; every gnome-shell update overwrites
-it, and a theme made for an older version can break the login screen.
-The GDM themes on gnome-look.org are mostly years old and Ubuntu-only.
-Looky links to [Login Manager Settings](https://flathub.org/apps/io.github.realmazharhussain.GdmSettings)
-instead, an app built to do this safely.
+When Looky runs **from source** (see [Running from source](#running-from-source)),
+it also handles themes for the whole computer. These need root: Looky
+asks for an administrator password (`pkexec`) once per change. The
+Flatpak can't ask for one (that would mean letting it run anything on
+your computer), so there it links to
+[Login Manager Settings](https://flathub.org/apps/io.github.realmazharhussain.GdmSettings)
+for the login screen instead.
+
+Browse gets *GRUB Themes*, *Boot Splash Themes* and *Login Screen Themes*;
+the Installed tab gets a *Boot and Login Screen* group:
+
+| | What Looky does | Restore |
+|---|---|---|
+| **Boot menu (GRUB)** | installs into `/boot/grub2/themes` (or `/boot/grub/themes`); *Apply* saves `/etc/default/grub`, sets `GRUB_THEME`, switches `GRUB_TERMINAL_OUTPUT` from `console` to `gfxterm`, shows the menu (Fedora hides it: `menu_auto_hide`), and runs `grub2-mkconfig` / `update-grub`. If that fails, the old settings are put back. | the saved `/etc/default/grub` and `menu_auto_hide` |
+| **Boot splash (Plymouth)** | installs into `/usr/share/plymouth/themes`; *Apply* runs `plymouth-set-default-theme -R` (or `update-alternatives` + `update-initramfs` on Debian/Ubuntu), which rebuilds the boot files — it can take a minute | the splash from before Looky |
+| **Login screen (GDM)** | builds a new `gnome-shell-theme.gresource` from GNOME's own plus a Shell theme's files (*Use for Login Screen…* on any Shell theme), or uses a ready-made one from a pack; keeps GNOME's original under `/var/lib/looky` (Debian/Ubuntu: via `update-alternatives`) | GNOME's own file |
+| **All users** | *Install for All Users* on the review page puts icon, cursor, GTK and Shell themes into `/usr/share` | *Remove* under *Installed for All Users* |
+
+Good to know:
+
+- The login screen resource is also the default Shell look for anyone
+  who hasn't picked a Shell theme. It shows after logging out. A
+  gnome-shell update replaces it with GNOME's own; Looky notices and says
+  so — apply it again if you like.
+- A theme made for an older GNOME can look wrong on the login screen;
+  *Restore* puts GNOME's own back.
+- Boot and login themes in a pack are never ticked by default on the
+  review page.
+- Looky only ever replaces or removes system themes it installed itself
+  (they carry a `.looky-installed` marker), never ones that came with
+  the system. Backups and state live in `/var/lib/looky`.
+- Needs `pkexec` (polkit), the GRUB / Plymouth tools for those features,
+  and `glib-compile-resources` for login screen themes (Fedora:
+  `glib2-devel`, Debian/Ubuntu: `libglib2.0-dev-bin`).
 
 ## Installing as a Flatpak (recommended)
 
@@ -172,6 +200,9 @@ Requires Python 3 with PyGObject, GTK 4 and libadwaita (on Fedora:
 the Flatpak, not both: its entry in `~/.local/share/applications` has
 the same ID and takes priority over the Flatpak's.
 
+Running from source also enables [boot and login screen
+themes](#boot-and-login-screen-themes), which need root.
+
 ## Safety notes
 
 Archives and remote data are untrusted input and are treated that way:
@@ -196,6 +227,13 @@ Archives and remote data are untrusted input and are treated that way:
   rules; API replies are size-capped;
 - sharing codes are decompressed with a size cap and every name in them
   is checked (plain folder names, numeric pack IDs) before use;
+- the only code that ever runs as root is `src/looky/root_helper.py`,
+  started with `pkexec` from a source checkout (never from the Flatpak).
+  It takes a list of known steps, checks every name (plain folder names
+  only) and that the theme folders belong to you, drops links that lead
+  outside a theme, gives files root ownership and `644`/`755`
+  permissions, refuses to replace or remove anything it didn't install,
+  and backs up boot and login settings before changing them;
 - review-page previews only read `.svg` / `.png` icons and cursor files
   that resolve inside the pack, with size caps; the cursor reader is a
   small bounds-checked parser;
@@ -232,6 +270,8 @@ src/looky/
   github.py               files from GitHub releases (never cloned or run)
   previews.py             sample icons and cursors for the review page
   flatpak_apps.py         the "Flatpak Apps" override switch
+  system.py               boot menu, boot splash, login screen, all users (reads; runs the helper)
+  root_helper.py          the steps run as root via pkexec (source checkout only)
   main.py                 GTK 4 + libadwaita UI
 tests/
   test_core.py            core logic end to end, incl. real downloads (fake home)
@@ -241,6 +281,9 @@ tests/
                           GitHub links, Flatpak override (offline, fake home)
   test_gui_features.py    update badges, looks, favorites, review previews,
                           apply after installing (offline, fake home)
+  test_system.py          root helper against a fake system folder: GRUB, Plymouth,
+                          login screen, all users (no root; commands only logged)
+  test_gui_system.py      the Boot and Login Screen group and installs (same fakes)
   render_screenshot.py    renders the window to a PNG for visual checks
 ```
 

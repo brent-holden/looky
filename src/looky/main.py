@@ -28,15 +28,18 @@ from gi.repository import (  # noqa: E402
     Adw, Gdk, GdkPixbuf, Gio, GLib, GObject, Graphene, Gsk, Gtk, Pango,
 )
 
-from . import __version__, core, flatpak_apps, library, previews  # noqa: E402
+from . import __version__, core, flatpak_apps, library, previews, system  # noqa: E402
 from .github import github_files  # noqa: E402
 
 APP_ID = "io.github.brent_holden.Looky"
 log = logging.getLogger("looky")
 
 FAVORITES = "favorites"           # pseudo-category: the user's starred packs
-CATEGORY_IDS = [cat_id for cat_id, _ in core.PRODUCT_CATEGORIES] + [FAVORITES]
-CATEGORY_LABELS = [label for _, label in core.PRODUCT_CATEGORIES] + ["★ Favorites"]
+# Boot and login screen themes need root: only offered outside the Flatpak.
+SYSTEM_OK = system.available()
+_CATEGORIES = core.PRODUCT_CATEGORIES + (system.CATEGORIES if SYSTEM_OK else ())
+CATEGORY_IDS = [cat_id for cat_id, _ in _CATEGORIES] + [FAVORITES]
+CATEGORY_LABELS = [label for _, label in _CATEGORIES] + ["★ Favorites"]
 # Which gnome-look categories to search when linking a theme to its pack.
 KIND_CATEGORIES = {"icons": ("132",), "cursors": ("107",), "gtk": ("135", "134"),
                    "shell": ("134", "135")}
@@ -50,11 +53,12 @@ ROLE_LABELS = {
     "gtk": "Use for GTK 3 Apps",
     "gtk4": "Use for GTK 3 + 4 Apps…",
     "shell": "Use as Shell Theme",
+    "gdm": "Use for Login Screen…",
 }
 ROLE_DONE = {"icons": "Icon theme", "cursors": "Cursor theme",
              "gtk": "GTK theme", "shell": "Shell theme"}
 ROLE_SHORT = {"icons": "icons", "cursors": "cursor", "gtk": "GTK 3",
-              "gtk4": "GTK 4", "shell": "Shell"}
+              "gtk4": "GTK 4", "shell": "Shell", "gdm": "login screen"}
 ROLE_TITLE = {"icons": "Icons", "cursors": "Cursor", "gtk": "GTK 3 apps",
               "gtk4": "GTK 4 apps", "shell": "Shell"}
 
@@ -604,6 +608,12 @@ class MainWindow(Adw.ApplicationWindow):
         self._apply_drop = Adw.ComboRow(
             title="After installing", subtitle="Apply one of these right away")
         apply_group.add(self._apply_drop)
+        self._all_users_row = Adw.SwitchRow(
+            title="Install for All Users",
+            subtitle="Into /usr/share instead of your home folder (asks for an "
+                     "administrator password)")
+        self._all_users_row.set_visible(False)
+        apply_group.add(self._all_users_row)
         box.append(apply_group)
 
         button_box = Gtk.Box(spacing=12, halign=Gtk.Align.END)
@@ -714,11 +724,21 @@ class MainWindow(Adw.ApplicationWindow):
 
     # ---------------------------------------------------------------- workers
 
-    def _run(self, status: str, work, done) -> None:
-        """Run ``work(cancel)`` in a thread, then ``done(result)`` on the UI thread."""
+    def _run(self, status: str, work, done, pulse: bool = False) -> None:
+        """Run ``work(cancel)`` in a thread, then ``done(result)`` on the UI thread.
+
+        ``pulse`` animates the progress bar for work that reports no
+        progress (steps run as root)."""
         self._cancel = core.CancellationToken()
         token = self._cancel
         self._set_status(status)
+        if pulse:
+            def tick() -> bool:
+                if self._cancel is not token or self._stack.get_visible_child_name() != "progress":
+                    return False
+                self._progress_bar.pulse()
+                return True
+            GLib.timeout_add(150, tick)
 
         def wrapper():
             try:
@@ -1002,19 +1022,22 @@ class MainWindow(Adw.ApplicationWindow):
 
         def work():
             records = core.load_records()
-            return (core.list_installed(), records,
-                    core.installed_product_ids(records), core.current_appearance())
+            ids = core.installed_product_ids(records)
+            if SYSTEM_OK:
+                ids |= system.product_ids()
+            return (core.list_installed(), records, ids, core.current_appearance(),
+                    self._read_system_state())
 
         def done(result) -> None:
             if generation != self._installed_gen:
                 return
-            themes, records, product_ids, appearance = result
+            themes, records, product_ids, appearance, system_state = result
             self._installed_ids = product_ids
             self._appearance = appearance
-            self._installed_state = (themes, records, appearance)
+            self._installed_state = (themes, records, appearance, system_state)
             # packs no longer installed can't have updates
             self._updates = {k: v for k, v in self._updates.items() if k in product_ids}
-            self._populate_installed(themes, records, appearance)
+            self._populate_installed(themes, records, appearance, system_state)
             self._update_badges()
             self._build_done()
             for updater in list(self._detail_updaters.values()):
@@ -1050,12 +1073,18 @@ class MainWindow(Adw.ApplicationWindow):
         self._installed_groups.append(group)
 
     def _populate_installed(self, themes: list[core.InstalledTheme],
-                            records: dict, appearance: core.Appearance) -> None:
+                            records: dict, appearance: core.Appearance,
+                            system_state: dict | None = None) -> None:
         self._clear_installed_groups()
         self._add_installed_group(self._make_appearance_group(appearance))
         self._add_installed_group(self._make_looks_group(appearance))
         if self._updates:
             self._add_installed_group(self._make_updates_group(records))
+        if system_state is not None:
+            self._add_installed_group(self._make_system_group(system_state, themes))
+            if system_state.get("all_users"):
+                self._add_installed_group(
+                    self._make_all_users_group(system_state["all_users"], appearance))
 
         sections = (
             ("Icon Themes", "~/.local/share/icons",
@@ -1144,13 +1173,14 @@ class MainWindow(Adw.ApplicationWindow):
         if flatpak_apps.available():
             group.add(self._make_flatpak_row())
 
-        r = row("Login Screen", "Customize it with Login Manager Settings")
-        b = Gtk.Button(label="Get App", valign=Gtk.Align.CENTER)
-        b.set_tooltip_text("A Flathub app made for safely theming the GNOME login "
-                           "screen (GDM)")
-        b.connect("clicked", lambda *_: self._open_uri(
-            "appstream:" + GDM_SETTINGS_ID, fallback=GDM_SETTINGS_URL))
-        r.add_suffix(b)
+        if not SYSTEM_OK:   # (from source, Boot and Login Screen does this)
+            r = row("Login Screen", "Customize it with Login Manager Settings")
+            b = Gtk.Button(label="Get App", valign=Gtk.Align.CENTER)
+            b.set_tooltip_text("A Flathub app made for safely theming the GNOME login "
+                               "screen (GDM)")
+            b.connect("clicked", lambda *_: self._open_uri(
+                "appstream:" + GDM_SETTINGS_ID, fallback=GDM_SETTINGS_URL))
+            r.add_suffix(b)
         return group
 
     def _reset_appearance(self, kind: str) -> None:
@@ -1517,6 +1547,236 @@ class MainWindow(Adw.ApplicationWindow):
 
         self._run(f"Getting the themes for “{look.name}”…", work, done)
 
+    # --- boot menu, boot splash, login screen, all users (need root) ---
+
+    def _read_system_state(self) -> dict:
+        """What's in use for boot and login (read without root).  Runs in
+        a worker thread."""
+        if not SYSTEM_OK:
+            return {}
+        return {
+            "grub": system.grub_current(), "grub_restore": system.grub_restorable(),
+            "grub_themes": system.grub_themes(),
+            "plymouth": system.plymouth_current(), "plymouth_themes": system.plymouth_themes(),
+            "plymouth_restore": system.plymouth_restorable(),
+            "gdm": system.gdm_state(), "all_users": system.all_users_themes(),
+            "missing": system.missing_tools(),
+        }
+
+    def _system_action(self, ops: list[dict], status: str, done_text: str,
+                       after=None) -> None:
+        """Run steps as root (password prompt), on the progress page;
+        then ``after()`` if they all worked."""
+        if self._busy():
+            return
+
+        def done(_result) -> None:
+            if after is not None:
+                after()
+            self._show_installed()
+            self._toast(done_text)
+            self._refresh_installed()
+
+        self._run(status, lambda cancel: system.run_plan(ops), done, pulse=True)
+
+    def _browse_category(self, category_id: str) -> None:
+        self._category_drop.set_selected(CATEGORY_IDS.index(category_id))
+        self._views.set_visible_child_name("browse")
+
+    def _make_system_group(self, state: dict,
+                           themes: list[core.InstalledTheme]) -> Adw.PreferencesGroup:
+        group = Adw.PreferencesGroup(
+            title="Boot and Login Screen",
+            description="For the whole computer: changes ask for an administrator "
+                        "password, and each can be restored.")
+        if not SYSTEM_OK:
+            row = Adw.ActionRow(
+                use_markup=False, title="Boot menu, boot splash and login screen themes",
+                subtitle="These need an administrator password, which an app in the "
+                         "Flatpak sandbox can't ask for. Run Looky from source to use them.")
+            button = Gtk.Button(label="How", valign=Gtk.Align.CENTER)
+            button.connect("clicked", lambda *_: self._open_uri(
+                "https://github.com/brent-holden/looky#boot-and-login-screen-themes"))
+            row.add_suffix(button)
+            group.add(row)
+            return group
+
+        if state.get("missing"):
+            group.add(Adw.ActionRow(use_markup=False, title="Some tools are missing",
+                                    subtitle="Not installed: " + ", ".join(state["missing"])))
+
+        def badge() -> Gtk.Widget:
+            label = Gtk.Label(label="In Use", valign=Gtk.Align.CENTER)
+            label.add_css_class("in-use-badge")
+            return label
+
+        def flat(label: str, callback, tooltip: str = "") -> Gtk.Button:
+            button = Gtk.Button(label=label, valign=Gtk.Align.CENTER)
+            button.add_css_class("flat")
+            if tooltip:
+                button.set_tooltip_text(tooltip)
+            button.connect("clicked", lambda *_: callback())
+            return button
+
+        def trash(callback, tooltip: str, sensitive: bool = True) -> Gtk.Button:
+            button = Gtk.Button(icon_name="user-trash-symbolic", valign=Gtk.Align.CENTER)
+            button.add_css_class("flat")
+            button.set_tooltip_text(tooltip)
+            button.set_sensitive(sensitive)
+            button.connect("clicked", lambda *_: callback())
+            return button
+
+        def browse_row(text: str, category: str) -> Adw.ActionRow:
+            row = Adw.ActionRow(use_markup=False, title=text)
+            row.add_suffix(flat("Browse", lambda: self._browse_category(category)))
+            return row
+
+        # GRUB
+        grub = Adw.ExpanderRow(use_markup=False, title="Boot Menu (GRUB)",
+                               subtitle=state["grub"] or "No theme")
+        if state["grub_restore"]:
+            grub.add_suffix(flat("Restore", lambda: self._system_action(
+                [{"op": "grub-restore"}], "Restoring the boot menu settings…",
+                "Boot menu settings restored"),
+                "Put back the GRUB settings from before Looky changed them"))
+        for name in state["grub_themes"]:
+            row = Adw.ActionRow(use_markup=False, title=name)
+            in_use = name == state["grub"]
+            if in_use:
+                row.add_suffix(badge())
+            else:
+                row.add_suffix(flat("Apply", lambda n=name: self._confirm_grub(n)))
+            row.add_suffix(trash(lambda n=name: self._system_action(
+                [{"op": "remove", "kind": "grub", "name": n}], f"Removing {n}…",
+                f"Removed {n}", after=lambda: system.forget(f"grub/{n}")),
+                "In use — restore the default first" if in_use else f"Remove {name}",
+                not in_use))
+            grub.add_row(row)
+        grub.add_row(browse_row("Find GRUB themes on gnome-look.org", "109"))
+        group.add(grub)
+
+        # Plymouth
+        splash = Adw.ExpanderRow(use_markup=False, title="Boot Splash (Plymouth)",
+                                 subtitle=state["plymouth"] or "Unknown")
+        if state["plymouth_restore"]:
+            splash.add_suffix(flat("Restore", lambda: self._system_action(
+                [{"op": "plymouth-restore"}],
+                "Restoring the boot splash… (rebuilding the boot files can take a minute)",
+                "Boot splash restored"), "Go back to the splash from before Looky"))
+        for name, ours in state["plymouth_themes"]:
+            row = Adw.ActionRow(use_markup=False, title=name,
+                                subtitle="installed by Looky" if ours else "")
+            in_use = name == state["plymouth"]
+            if in_use:
+                row.add_suffix(badge())
+            else:
+                row.add_suffix(flat("Apply", lambda n=name: self._system_action(
+                    [{"op": "plymouth-apply", "name": n}],
+                    f"Setting the boot splash to {n}… (rebuilding the boot files can take "
+                    "a minute)", f"Boot splash set to {n} — you'll see it next boot")))
+            if ours:
+                row.add_suffix(trash(lambda n=name: self._system_action(
+                    [{"op": "remove", "kind": "plymouth", "name": n}], f"Removing {n}…",
+                    f"Removed {n}"), "In use — switch first" if in_use else f"Remove {name}",
+                    not in_use))
+            splash.add_row(row)
+        splash.add_row(browse_row("Find boot splash themes on gnome-look.org", "108"))
+        group.add(splash)
+
+        # GDM
+        gdm_state: system.GdmState = state["gdm"]
+        if gdm_state.theme and gdm_state.replaced:
+            subtitle = f"GNOME's own (a GNOME update replaced “{gdm_state.theme}”)"
+        else:
+            subtitle = gdm_state.theme or "GNOME's own"
+        gdm = Adw.ExpanderRow(use_markup=False, title="Login Screen (GDM)", subtitle=subtitle)
+        if gdm_state.theme:
+            gdm.add_suffix(flat("Restore", lambda: self._system_action(
+                [{"op": "gdm-restore"}], "Restoring the login screen…",
+                "Login screen restored — you'll see it after logging out"),
+                "Back to GNOME's own login screen"))
+        gdm.add_row(Adw.ActionRow(
+            use_markup=False, title="Uses a Shell theme",
+            subtitle="This also becomes the default Shell look for anyone who hasn't "
+                     "picked a Shell theme. Shows after logging out; a GNOME update "
+                     "puts GNOME's own back (apply it again then)."))
+        shells = [t for t in themes if "shell" in t.kinds] + [
+            t for t in state.get("all_users", []) if "shell" in t.kinds]
+        for theme in shells:
+            row = Adw.ActionRow(use_markup=False, title=theme.dir_name)
+            if gdm_state.theme == theme.dir_name and not gdm_state.replaced:
+                row.add_suffix(badge())
+            else:
+                row.add_suffix(flat("Use", lambda t=theme: self._confirm_gdm(t)))
+            gdm.add_row(row)
+        if not shells:
+            gdm.add_row(browse_row("No Shell themes installed yet", "134"))
+        group.add(gdm)
+        return group
+
+    def _confirm_grub(self, name: str) -> None:
+        dialog = Adw.AlertDialog.new(
+            f"Use “{name}” for the Boot Menu?",
+            "Looky saves your GRUB settings first, then sets the theme, switches the "
+            "boot menu to graphics mode, makes sure the menu is shown at startup, "
+            "and regenerates GRUB's configuration. Restore puts everything back.")
+        dialog.add_response("cancel", "_Cancel")
+        dialog.add_response("apply", "_Apply")
+        dialog.set_response_appearance("apply", Adw.ResponseAppearance.SUGGESTED)
+        dialog.set_close_response("cancel")
+        dialog.connect("response", lambda _d, r: r == "apply" and self._system_action(
+            [{"op": "grub-apply", "name": name}], f"Setting the boot menu theme to {name}…",
+            f"Boot menu theme set to {name} — you'll see it next boot"))
+        dialog.present(self)
+
+    def _confirm_gdm(self, theme: core.InstalledTheme) -> None:
+        dialog = Adw.AlertDialog.new(
+            f"Use “{theme.dir_name}” for the Login Screen?",
+            "Looky keeps a copy of GNOME's login screen theme and builds a new one "
+            f"from “{theme.dir_name}”. It also becomes the default Shell look for anyone "
+            "who hasn't chosen a Shell theme.\n\nYou'll see it after logging out. A "
+            "theme made for an older GNOME may look wrong — Restore puts GNOME's own "
+            "back. A GNOME update also puts GNOME's own back.")
+        dialog.add_response("cancel", "_Cancel")
+        dialog.add_response("apply", "_Use for Login Screen")
+        dialog.set_response_appearance("apply", Adw.ResponseAppearance.SUGGESTED)
+        dialog.set_close_response("cancel")
+        dialog.connect("response", lambda _d, r: r == "apply" and self._system_action(
+            [{"op": "gdm-apply", "src": str(theme.path), "name": theme.dir_name}],
+            "Building the login screen theme…",
+            f"Login screen uses “{theme.dir_name}” — you'll see it after logging out"))
+        dialog.present(self)
+
+    def _make_all_users_group(self, themes: list[core.InstalledTheme],
+                              appearance: core.Appearance) -> Adw.PreferencesGroup:
+        group = Adw.PreferencesGroup(
+            title=f"Installed for All Users ({len(themes)})",
+            description="In /usr/share, installed by Looky. Removing asks for an "
+                        "administrator password.")
+        for theme in themes:
+            used = appearance.uses(theme)
+            row = Adw.ActionRow(use_markup=False, title=theme.dir_name,
+                                subtitle=" + ".join(core.KIND_LABELS[k] for k in core.KIND_ORDER
+                                                    if k in theme.kinds))
+            if used:
+                label = Gtk.Label(label="In Use", valign=Gtk.Align.CENTER)
+                label.add_css_class("in-use-badge")
+                row.add_suffix(label)
+            widget = self._make_apply_widget(theme, used)
+            if widget is not None:
+                row.add_suffix(widget)
+            remove = Gtk.Button(icon_name="user-trash-symbolic", valign=Gtk.Align.CENTER)
+            remove.add_css_class("flat")
+            remove.set_sensitive(not used)
+            remove.set_tooltip_text("In use — apply another theme first" if used
+                                    else f"Remove {theme.dir_name} for all users")
+            remove.connect("clicked", lambda *_b, t=theme: self._system_action(
+                [{"op": "remove", "kind": t.area, "name": t.dir_name}],
+                f"Removing {t.dir_name}…", f"Removed {t.dir_name}",
+                after=lambda: system.forget(f"{t.area}/{t.dir_name}")))
+            group.add(row)
+        return group
+
     # --- linking themes installed some other way to their pack ---
 
     def _open_product_id(self, product_id: str) -> None:
@@ -1744,6 +2004,8 @@ class MainWindow(Adw.ApplicationWindow):
             roles.append("gtk4")
         if "shell" in theme.kinds:
             roles.append("shell")
+            if SYSTEM_OK:
+                roles.append("gdm")
         return roles
 
     def _make_apply_widget(self, theme: core.InstalledTheme,
@@ -1776,6 +2038,9 @@ class MainWindow(Adw.ApplicationWindow):
     def _apply_role(self, role: str, theme: core.InstalledTheme) -> None:
         if role == "gtk4":
             self._confirm_gtk4(theme)
+            return
+        if role == "gdm":
+            self._confirm_gdm(theme)
             return
 
         def done(previous: dict) -> None:
@@ -2462,12 +2727,20 @@ class MainWindow(Adw.ApplicationWindow):
 
         for theme in self._themes:
             button = Gtk.CheckButton()
-            button.set_active(True)
-            kinds = " + ".join(core.KIND_LABELS[k] for k in
-                               ("icons", "cursors", "gtk", "shell") if k in theme.kinds)
-            subtitle = f"{kinds} · installs as “{theme.install_name}”"
-            if theme.install_name in existing[core.target_dir(theme)]:
-                subtitle += " · replaces the existing copy"
+            kinds = " + ".join(core.KIND_LABELS[k] for k in core.KIND_ORDER
+                               if k in theme.kinds)
+            if theme.system_only:
+                subtitle = kinds + (" · for the whole computer (asks for an administrator "
+                                    "password)" if SYSTEM_OK else
+                                    " · needs Looky run from source (see README)")
+                # (boot and login themes replace what's in use: opt in)
+                button.set_active(False)
+                button.set_sensitive(SYSTEM_OK)
+            else:
+                button.set_active(True)
+                subtitle = f"{kinds} · installs as “{theme.install_name}”"
+                if theme.install_name in existing[core.target_dir(theme)]:
+                    subtitle += " · replaces the existing copy"
             row = Adw.ActionRow(use_markup=False, title=theme.display_name, subtitle=subtitle)
             row.add_prefix(button)
             row.set_activatable_widget(button)
@@ -2486,7 +2759,13 @@ class MainWindow(Adw.ApplicationWindow):
             t.display_name if t.display_name == t.install_name
             else f"{t.display_name} ({t.install_name})" for t in self._themes]
         self._apply_drop.set_model(Gtk.StringList.new(names))
-        self._apply_drop.set_selected(1 if self._apply_after else 0)
+        first = next((i for i, t in enumerate(self._themes)
+                      if not t.system_only or SYSTEM_OK), None)
+        self._apply_drop.set_selected(first + 1 if self._apply_after and first is not None
+                                      else 0)
+        self._all_users_row.set_active(False)
+        self._all_users_row.set_visible(SYSTEM_OK and any(not t.system_only
+                                                          for t in self._themes))
         self._load_samples(strips)
 
     def _load_samples(self, strips: list) -> None:
@@ -2543,15 +2822,39 @@ class MainWindow(Adw.ApplicationWindow):
         to_apply = self._themes[choice - 1] if 0 < choice <= len(self._themes) else None
         if to_apply is not None and to_apply not in selected:
             selected.append(to_apply)   # applying it means installing it
+        if to_apply is not None and to_apply.system_only and not SYSTEM_OK:
+            to_apply = None
+        selected = [t for t in selected if not t.system_only or SYSTEM_OK]
         if not selected:
             self._toast("Pick at least one theme to install.")
             return
         source = self._install_source
+        all_users = self._all_users_row.get_active()
+        system_themes = [t for t in selected if t.system_only or all_users]
+        user_themes = [t for t in selected if t not in system_themes]
 
         def work(cancel):
             installed = []
+            done_system = []
+            if system_themes:
+                ops = []
+                for theme in system_themes:
+                    ops += system.install_ops(theme, all_users=True,
+                                              product_id=source.product_id if source else "")
+                if to_apply is not None and to_apply.target in ("grub", "plymouth"):
+                    ops.append({"op": f"{to_apply.target}-apply", "name": to_apply.install_name})
+                system.run_plan(ops)   # one password prompt for all of it
+                system.record([f"{t.target}/{t.install_name}" for t in system_themes], source)
+                for theme in system_themes:
+                    if theme.system_only:
+                        done_system.append(theme)
+                    else:   # all users: applied like any other theme
+                        root = Path("/usr/share") / theme.target
+                        installed.append(core.InstalledTheme(
+                            theme.install_name, theme.display_name, theme.kinds,
+                            root, theme.target))
             try:
-                for theme in selected:
+                for theme in user_themes:
                     root = core.target_dir(theme)
                     core.install_theme(theme, root, cancel=cancel)
                     installed.append(core.InstalledTheme(
@@ -2567,7 +2870,9 @@ class MainWindow(Adw.ApplicationWindow):
                 elif installed:
                     core.record_installed([t.key for t in installed], None, None)
             applied = None
-            if to_apply is not None:
+            if to_apply is not None and to_apply.system_only:
+                applied = (to_apply.install_name, {}, None)   # done by the helper
+            elif to_apply is not None:
                 roles = {k: to_apply.install_name for k in ("icons", "cursors", "gtk")
                          if k in to_apply.kinds}
                 if "shell" in to_apply.kinds and core.user_theme_status() == "active":
@@ -2576,12 +2881,15 @@ class MainWindow(Adw.ApplicationWindow):
                     applied = (to_apply.install_name, core.apply_roles(roles), None)
                 except core.InstallError as exc:
                     applied = (to_apply.install_name, {}, str(exc))
-            return installed, applied
+            return installed, applied, done_system
 
-        self._run("Installing…", work, self._after_install)
+        slow = any(t.target == "plymouth" for t in system_themes) or (
+            to_apply is not None and to_apply.system_only)
+        self._run("Installing… (this can take a minute: the boot files are being rebuilt)"
+                  if slow else "Installing…", work, self._after_install, pulse=bool(system_themes))
 
     def _after_install(self, result) -> None:
-        installed, applied = result
+        installed, applied, done_system = result
         self._discard_staging()
         self._just_installed = installed
         if self._install_source is not None:
@@ -2590,7 +2898,11 @@ class MainWindow(Adw.ApplicationWindow):
         self._build_done()
         self._stack.set_visible_child_name("done")
         self._refresh_installed()
-        text = f"Installed {len(installed)} theme{'s' if len(installed) != 1 else ''}"
+        count = len(installed) + len(done_system)
+        text = f"Installed {count} theme{'s' if count != 1 else ''}"
+        if done_system:
+            self._show_installed()   # boot and login themes are managed there
+            self._views.set_visible_child_name("installed")
         if applied is None:
             self._toast(text)
         elif applied[2]:
