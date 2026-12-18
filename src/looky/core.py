@@ -51,6 +51,7 @@ __all__ = [
     "FoundTheme",
     "IconTheme",
     "InstallError",
+    "InstallSource",
     "InstalledTheme",
     "KIND_LABELS",
     "PAGE_SIZE",
@@ -64,7 +65,10 @@ __all__ = [
     "ThemeFamily",
     "USER_THEME_URL",
     "USER_THEME_UUID",
+    "ROLE_ORDER",
     "apply_gtk4",
+    "apply_roles",
+    "check_updates",
     "cached_image",
     "classify_url",
     "cleanup_previews",
@@ -89,6 +93,7 @@ __all__ = [
     "install_theme",
     "installed_product_ids",
     "legacy_themes_dir",
+    "link_themes",
     "list_installed",
     "list_products",
     "load_records",
@@ -99,6 +104,7 @@ __all__ = [
     "preview_url_at",
     "purge_removal",
     "purge_stale_removals",
+    "record_for_product",
     "record_installed",
     "reset_appearance",
     "restore_removal",
@@ -109,12 +115,15 @@ __all__ = [
     "set_shell_theme",
     "stage_removal",
     "strip_html",
+    "summary_of",
     "target_dir",
     "theme_display_name",
     "theme_has_gtk4",
     "theme_kinds",
     "themes_dir",
     "themes_for_product",
+    "unlink_themes",
+    "update_available",
     "user_theme_status",
 ]
 
@@ -180,6 +189,7 @@ class RemoteFile:
     name: str
     url: str
     size_bytes: int | None
+    md5: str = ""               # as published by gnome-look.org ("" if unknown)
 
 
 @dataclass(frozen=True)
@@ -209,6 +219,29 @@ class Product:
     description: str = ""       # HTML, as served by the API
     changed: str = ""
     previews: tuple[str, ...] = ()
+    github: tuple[str, ...] = ()   # "owner/repo" of GitHub links among its files
+
+
+@dataclass(frozen=True)
+class InstallSource:
+    """Where the pack being installed came from, for the install record."""
+
+    product_id: str
+    product_name: str
+    changed: str = ""
+    file_name: str = ""
+    md5: str = ""
+
+
+def summary_of(product: Product) -> ProductSummary:
+    """A gallery entry for a product looked up by ID (to open its page)."""
+    return ProductSummary(
+        id=product.id, name=product.name, author=product.author,
+        score=product.score, downloads=product.downloads,
+        summary=product.summary, changed=product.changed,
+        preview=product.previews[0] if product.previews else "",
+        previews=product.previews,
+    )
 
 
 @dataclass(frozen=True)
@@ -347,7 +380,8 @@ def classify_url(url: str) -> tuple[str, ...]:
     """Decide what a pasted link is.
 
     Returns ``("product", product_id)`` for a gnome-look.org / pling.com
-    product page, or ``("direct", url)`` for a direct archive link.
+    product page, ``("github", "owner/repo")`` for a GitHub project, or
+    ``("direct", url)`` for a direct archive link.
     Raises :class:`InstallError` for anything else.
     """
     url = url.strip()
@@ -371,9 +405,13 @@ def classify_url(url: str) -> tuple[str, ...]:
         return ("direct", url)
     if any(path.lower().endswith(ext) for ext in ARCHIVE_EXTENSIONS):
         return ("direct", url)
+    from .github import parse_repo
+    repo = parse_repo(url)
+    if repo:
+        return ("github", repo)
     raise InstallError(
-        "Unsupported link.\nPaste a gnome-look.org pack page, or a direct link to a "
-        ".tar.gz / .tar.xz / .zip file."
+        "Unsupported link.\nPaste a gnome-look.org pack page, a GitHub project, or a "
+        "direct link to a .tar.gz / .tar.xz / .zip file."
     )
 
 
@@ -466,6 +504,7 @@ def fetch_product(product_id: str) -> Product:
 
     name = (content.findtext("name") or "").strip() or f"Product {product_id}"
     files: list[RemoteFile] = []
+    github: list[str] = []
     index = 1
     while True:
         file_name = content.findtext(f"downloadname{index}")
@@ -478,13 +517,20 @@ def fetch_product(product_id: str) -> Product:
         # point at external websites we can't download from.
         if way == "1" and link.startswith("https://") and _pling_download_host(link):
             size = int(size_kb) * 1000 if size_kb.isdigit() else None
+            md5 = (content.findtext(f"downloadmd5sum{index}") or "").strip().lower()
             files.append(
                 RemoteFile(
                     name=file_name.strip() or f"File {index}",
                     url=link,
                     size_bytes=size,
+                    md5=md5 if re.fullmatch(r"[0-9a-f]{32}", md5) else "",
                 )
             )
+        else:
+            from .github import parse_repo   # an author's GitHub page
+            repo = parse_repo(link)
+            if repo and repo not in github:
+                github.append(repo)
         index += 1
 
     return Product(
@@ -498,6 +544,7 @@ def fetch_product(product_id: str) -> Product:
         description=(content.findtext("description") or "").strip(),
         changed=(content.findtext("changed") or "").strip(),
         previews=_preview_urls(content, "previewpic"),
+        github=tuple(github),
     )
 
 
@@ -1198,6 +1245,7 @@ USER_THEME_UUID = "user-theme@gnome-shell-extensions.gcampax.github.com"
 USER_THEME_URL = "https://extensions.gnome.org/extension/19/user-themes/"
 _USER_THEME_SCHEMA = "org.gnome.shell.extensions.user-theme"
 _INTERFACE_KEYS = {"icons": "icon-theme", "cursors": "cursor-theme", "gtk": "gtk-theme"}
+ROLE_ORDER = ("icons", "cursors", "gtk", "gtk4", "shell")
 
 
 def _settings_writes_disabled() -> bool:
@@ -1301,6 +1349,59 @@ def reset_appearance(kind: str) -> None:
                          schemadir=_user_theme_schemadir())
     else:
         _gsettings_write("reset", _INTERFACE_KEYS[kind])
+
+
+_SETTERS = {"icons": set_icon_theme, "cursors": set_cursor_theme,
+            "gtk": set_gtk_theme, "shell": set_shell_theme}
+
+
+def _current_role(role: str) -> str:
+    if role == "gtk4":
+        return gtk4_applied()
+    if role == "shell":
+        return current_shell_theme() if user_theme_status() != "missing" else ""
+    return _gsettings_get(_INTERFACE_KEYS[role])
+
+
+def _set_role(role: str, value: str) -> None:
+    if not value:
+        reset_appearance(role)
+    elif role == "gtk4":
+        theme = next((t for t in list_installed()
+                      if t.dir_name == value and "gtk" in t.kinds and theme_has_gtk4(t.path)),
+                     None)
+        if theme is None:
+            raise InstallError(f"“{value}” isn't installed, or has no styles for GTK 4 apps.")
+        apply_gtk4(theme)
+    else:
+        _SETTERS[role](value)
+
+
+def apply_roles(assignments: dict[str, str]) -> dict[str, str]:
+    """Set several appearance roles ("icons", "cursors", "gtk", "gtk4",
+    "shell") at once; "" means back to the default.
+
+    All or nothing: if one fails, the ones already changed are put back.
+    Returns what each role was before, for undo (pass it back in).
+    """
+    previous: dict[str, str] = {}
+    try:
+        for role in ROLE_ORDER:
+            if role not in assignments:
+                continue
+            before = _current_role(role)
+            if before == assignments[role]:
+                continue
+            _set_role(role, assignments[role])
+            previous[role] = before
+    except InstallError:
+        for role, value in reversed(list(previous.items())):
+            try:
+                _set_role(role, value)
+            except InstallError:
+                pass
+        raise
+    return previous
 
 
 # --- GNOME Shell's User Themes extension (needed for shell themes) ---------
@@ -1758,19 +1859,109 @@ def _save_records(records: dict[str, dict]) -> None:
 
 
 def record_installed(
-    keys: list[str], product_id: str | None, product_name: str | None
+    keys: list[str], product_id: str | None, product_name: str | None,
+    *, file_name: str = "", md5: str = "", changed: str = "",
 ) -> None:
+    """Remember which gnome-look.org pack (and which of its files) themes
+    came from; with no ``product_id``, forget it.
+
+    ``md5`` and ``changed`` (the file's checksum and the pack's last-changed
+    time, as gnome-look.org published them) are what update checks compare.
+    A theme linked by hand (no file) has neither.
+    """
     records = load_records(keep_undoable=True)
     stamp = time.strftime("%Y-%m-%dT%H:%M:%S")
     for key in keys:
         if not _valid_key(key):
             continue
         if product_id:
-            records[key] = {"product_id": product_id,
-                            "product_name": product_name or "", "installed": stamp}
+            record = {"product_id": product_id,
+                      "product_name": product_name or "", "installed": stamp}
+            for field, value in (("file", file_name), ("md5", md5), ("changed", changed)):
+                if value:
+                    record[field] = value
+            records[key] = record
         else:
             records.pop(key, None)   # same name, different (unknown) source
     _save_records(records)
+
+
+def link_themes(keys: list[str], product_id: str, product_name: str) -> None:
+    """Mark themes installed some other way as coming from a pack."""
+    if not re.fullmatch(r"\d{1,12}", product_id or ""):
+        raise InstallError("That isn't a gnome-look.org pack.")
+    keys = [k for k in keys if _valid_key(k) and path_for_key(k).is_dir()]
+    if not keys:
+        raise InstallError("Only themes in ~/.local/share can be linked to a pack.")
+    # an existing installed-from record for the same pack keeps its details
+    records = load_records()
+    fresh = [k for k in keys if (records.get(k) or {}).get("product_id") != product_id]
+    record_installed(fresh, product_id, product_name, changed="")
+    if fresh:
+        records = load_records(keep_undoable=True)
+        for key in fresh:
+            records[key]["linked"] = True
+        _save_records(records)
+
+
+def unlink_themes(keys: list[str]) -> None:
+    record_installed(keys, None, None)
+
+
+def update_available(records: list[dict], product: Product) -> bool:
+    """Whether a pack changed since its themes were installed.
+
+    Judged by the most recently installed theme from it: if the file it
+    came from is no longer offered (its checksum is gone), the author has
+    uploaded something new.  Records without a checksum (from before 1.6,
+    or linked by hand) fall back to the pack's last-changed time.
+    """
+    if not product.files or not records:
+        return False
+    latest = max(records, key=lambda r: str(r.get("installed", "")))
+    if latest.get("linked"):
+        return False   # nothing to compare against
+    md5 = latest.get("md5")
+    offered = {f.md5 for f in product.files if f.md5}
+    if md5 and offered:
+        return md5 not in offered
+    if not product.changed:
+        return False
+    if latest.get("changed"):
+        return product.changed > latest["changed"]
+    # only the install time (local, no zone) — compare whole days
+    installed = str(latest.get("installed", ""))[:10]
+    return bool(installed) and product.changed[:10] > installed
+
+
+def check_updates(records: dict[str, dict] | None = None,
+                  fetch=None) -> dict[str, Product]:
+    """{product id: Product} for every installed pack with an update."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    records = load_records() if records is None else records
+    fetch = fetch or fetch_product
+    by_product: dict[str, list[dict]] = {}
+    for record in records.values():
+        if record.get("product_id"):
+            by_product.setdefault(record["product_id"], []).append(record)
+
+    def one(product_id: str):
+        try:
+            return fetch(product_id)
+        except InstallError:
+            return None   # offline, or the pack is gone: just no badge
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        products = list(pool.map(one, by_product))
+    return {p.id: p for p in products
+            if p is not None and update_available(by_product[p.id], p)}
+
+
+def record_for_product(product_id: str) -> dict:
+    """The most recent install record for a pack ({} if none)."""
+    matches = [r for r in load_records().values() if r.get("product_id") == product_id]
+    return max(matches, key=lambda r: str(r.get("installed", "")), default={})
 
 
 def installed_product_ids(records: dict[str, dict] | None = None) -> set[str]:

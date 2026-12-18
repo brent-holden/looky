@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 import os
 import queue
@@ -27,12 +28,18 @@ from gi.repository import (  # noqa: E402
     Adw, Gdk, GdkPixbuf, Gio, GLib, GObject, Graphene, Gsk, Gtk, Pango,
 )
 
-from . import __version__, core  # noqa: E402
+from . import __version__, core, flatpak_apps, library, previews  # noqa: E402
+from .github import github_files  # noqa: E402
 
 APP_ID = "io.github.brent_holden.Looky"
 log = logging.getLogger("looky")
 
-CATEGORY_IDS = [cat_id for cat_id, _ in core.PRODUCT_CATEGORIES]
+FAVORITES = "favorites"           # pseudo-category: the user's starred packs
+CATEGORY_IDS = [cat_id for cat_id, _ in core.PRODUCT_CATEGORIES] + [FAVORITES]
+CATEGORY_LABELS = [label for _, label in core.PRODUCT_CATEGORIES] + ["★ Favorites"]
+# Which gnome-look categories to search when linking a theme to its pack.
+KIND_CATEGORIES = {"icons": ("132",), "cursors": ("107",), "gtk": ("135", "134"),
+                   "shell": ("134", "135")}
 SORT_KEYS = [sort_key for sort_key, _ in core.SORT_MODES]
 
 # What "Apply" can do with a theme, depending on what kind it is.
@@ -48,6 +55,8 @@ ROLE_DONE = {"icons": "Icon theme", "cursors": "Cursor theme",
              "gtk": "GTK theme", "shell": "Shell theme"}
 ROLE_SHORT = {"icons": "icons", "cursors": "cursor", "gtk": "GTK 3",
               "gtk4": "GTK 4", "shell": "Shell"}
+ROLE_TITLE = {"icons": "Icons", "cursors": "Cursor", "gtk": "GTK 3 apps",
+              "gtk4": "GTK 4 apps", "shell": "Shell"}
 
 # Login screen theming is left to a tool built for it (see README).
 GDM_SETTINGS_ID = "io.github.realmazharhussain.GdmSettings"
@@ -84,6 +93,16 @@ CSS = """
 }
 .strip-thumb { padding: 0; border-radius: 8px; }
 .strip-thumb .thumbnail { border-radius: 8px; }
+.update-badge {
+  padding: 2px 10px;
+  border-radius: 999px;
+  background-color: alpha(var(--accent-color), 0.15);
+  color: var(--accent-color);
+  font-size: smaller;
+  font-weight: bold;
+}
+.sample-strip { margin: 4px 0; }
+.favorite-star { font-size: 1.4em; padding: 0; min-width: 34px; min-height: 34px; }
 """
 
 
@@ -352,7 +371,14 @@ class MainWindow(Adw.ApplicationWindow):
         self._removals_in_flight = 0   # removals still being moved out of sight
         self._appearance = core.Appearance()
         self._just_installed: list[core.InstalledTheme] = []
-        self._install_source: tuple[str, str] | None = None
+        self._install_source: core.InstallSource | None = None
+        self._apply_after = False      # "Install and Apply" was chosen
+        self._apply_drop: Adw.ComboRow | None = None
+        self._preview_gen = 0
+        self._updates: dict[str, core.Product] = {}   # product id -> newer pack
+        self._updates_checked = False
+        self._installed_state: tuple | None = None   # last scan, to redraw
+        self._favorite_ids: set[str] = library.favorite_ids()
         self._installed_gen = 0
         self._closing = False
 
@@ -386,6 +412,7 @@ class MainWindow(Adw.ApplicationWindow):
         for name, handler in (
             ("from-link", self._on_menu_from_link),
             ("from-file", self._on_menu_from_file),
+            ("import-look", self._on_import_look),
             ("about", self._on_about),
         ):
             action = Gio.SimpleAction.new(name, None)
@@ -416,6 +443,7 @@ class MainWindow(Adw.ApplicationWindow):
         menu = Gio.Menu()
         menu.append("Install from link…", "win.from-link")
         menu.append("Install from file…", "win.from-file")
+        menu.append("Import a shared look…", "win.import-look")
         about_section = Gio.Menu()
         about_section.append("About Looky", "win.about")
         menu.append_section(None, about_section)
@@ -449,9 +477,7 @@ class MainWindow(Adw.ApplicationWindow):
         self._search.connect("stop-search", self._on_search_stopped)
         controls.append(self._search)
 
-        self._category_drop = Gtk.DropDown.new_from_strings(
-            [label for _, label in core.PRODUCT_CATEGORIES]
-        )
+        self._category_drop = Gtk.DropDown.new_from_strings(CATEGORY_LABELS)
         self._category_drop.connect("notify::selected", self._on_controls_changed)
         controls.append(self._category_drop)
 
@@ -573,6 +599,12 @@ class MainWindow(Adw.ApplicationWindow):
         self._theme_list.add_css_class("boxed-list")
         scrolled.set_child(self._theme_list)
         box.append(scrolled)
+
+        apply_group = Adw.PreferencesGroup()
+        self._apply_drop = Adw.ComboRow(
+            title="After installing", subtitle="Apply one of these right away")
+        apply_group.add(self._apply_drop)
+        box.append(apply_group)
 
         button_box = Gtk.Box(spacing=12, halign=Gtk.Align.END)
         start_over = Gtk.Button(label="Start Over")
@@ -840,6 +872,17 @@ class MainWindow(Adw.ApplicationWindow):
         page = self._gallery_page
         generation = self._gallery_gen
 
+        if category == FAVORITES:
+            items = self._favorite_items(sort, search)
+            self._on_gallery_page(items, generation)
+            self._load_more.set_visible(False)
+            if not items:
+                self._empty_label.set_text(
+                    "No favorites match." if search else
+                    "No favorites yet — star a pack on its page to keep it here.")
+                self._empty_label.set_visible(True)
+            return
+
         def work():
             try:
                 return core.list_products(category, sort, page, search=search)
@@ -853,6 +896,20 @@ class MainWindow(Adw.ApplicationWindow):
 
         self._run_bg(work, lambda items: self._on_gallery_page(items, generation),
                      on_error=lambda msg: self._on_gallery_error(msg, generation))
+
+    def _favorite_items(self, sort: str, search: str | None) -> list[core.ProductSummary]:
+        items = library.load_favorites()   # most recently starred first
+        if search:
+            words = search.lower().split()
+            items = [i for i in items
+                     if all(w in f"{i.name} {i.author} {i.summary}".lower() for w in words)]
+        if sort == "high":
+            items.sort(key=lambda i: -i.score)
+        elif sort == "new":
+            items.sort(key=lambda i: i.changed, reverse=True)
+        elif sort == "alpha":
+            items.sort(key=lambda i: i.name.lower())
+        return items
 
     def _on_gallery_error(self, message: str, generation: int) -> None:
         if generation != self._gallery_gen:
@@ -894,8 +951,8 @@ class MainWindow(Adw.ApplicationWindow):
         badge = Gtk.Label(label="Installed", halign=Gtk.Align.END,
                           valign=Gtk.Align.START)
         badge.add_css_class("installed-badge")
-        badge.set_visible(item.id in self._installed_ids)
         self._badges.setdefault(item.id, []).append(badge)
+        self._set_badge(badge, item.id)
         overlay.add_overlay(badge)
         content.append(overlay)
 
@@ -954,14 +1011,34 @@ class MainWindow(Adw.ApplicationWindow):
             themes, records, product_ids, appearance = result
             self._installed_ids = product_ids
             self._appearance = appearance
+            self._installed_state = (themes, records, appearance)
+            # packs no longer installed can't have updates
+            self._updates = {k: v for k, v in self._updates.items() if k in product_ids}
             self._populate_installed(themes, records, appearance)
             self._update_badges()
             self._build_done()
             for updater in list(self._detail_updaters.values()):
                 updater()
+            if not self._updates_checked:
+                self._check_updates()
 
         self._run_bg(work, done)
         return False
+
+    def _check_updates(self) -> None:
+        """Look for newer versions of installed packs (once per session,
+        in the background; offline just means no badges)."""
+        self._updates_checked = True
+
+        def done(updates: dict) -> None:
+            self._updates = {k: v for k, v in updates.items() if k in self._installed_ids}
+            if self._updates and self._installed_state:
+                self._populate_installed(*self._installed_state)
+            self._update_badges()
+            for updater in list(self._detail_updaters.values()):
+                updater()
+
+        self._run_bg(core.check_updates, done, on_error=lambda _msg: None)
 
     def _clear_installed_groups(self) -> None:
         for group in self._installed_groups:
@@ -976,6 +1053,9 @@ class MainWindow(Adw.ApplicationWindow):
                             records: dict, appearance: core.Appearance) -> None:
         self._clear_installed_groups()
         self._add_installed_group(self._make_appearance_group(appearance))
+        self._add_installed_group(self._make_looks_group(appearance))
+        if self._updates:
+            self._add_installed_group(self._make_updates_group(records))
 
         sections = (
             ("Icon Themes", "~/.local/share/icons",
@@ -1061,6 +1141,9 @@ class MainWindow(Adw.ApplicationWindow):
         else:
             row("Shell", "Unavailable (GNOME Shell not reachable)")
 
+        if flatpak_apps.available():
+            group.add(self._make_flatpak_row())
+
         r = row("Login Screen", "Customize it with Login Manager Settings")
         b = Gtk.Button(label="Get App", valign=Gtk.Align.CENTER)
         b.set_tooltip_text("A Flathub app made for safely theming the GNOME login "
@@ -1071,16 +1154,483 @@ class MainWindow(Adw.ApplicationWindow):
         return group
 
     def _reset_appearance(self, kind: str) -> None:
-        label = {"icons": "Icons", "cursors": "Cursor", "gtk": "GTK 3 apps",
-                 "gtk4": "GTK 4 apps", "shell": "Shell"}[kind]
-
-        def done(_result) -> None:
-            self._toast(f"{label} back to default"
-                        + (" — restart apps to see it" if kind == "gtk4" else ""))
+        def done(previous: dict) -> None:
+            self._undo_toast(f"{ROLE_TITLE[kind]} back to default"
+                             + (" — restart apps to see it" if kind == "gtk4" else ""),
+                             previous)
             self._refresh_installed()
 
-        self._run_bg(lambda: core.reset_appearance(kind), done,
+        self._run_bg(lambda: core.apply_roles({kind: ""}), done,
                      on_error=lambda msg: self._alert("Couldn't reset", msg))
+
+    def _undo_toast(self, text: str, previous: dict) -> None:
+        """A toast with Undo, which puts back the appearance in ``previous``
+        (what :func:`core.apply_roles` returned)."""
+        toast = Adw.Toast.new(text)
+        toast.set_use_markup(False)
+        if previous:
+            toast.set_button_label("_Undo")
+            toast.set_timeout(10)
+
+            def undo(*_args) -> None:
+                def done(_result) -> None:
+                    self._toast("Undone" + (" — restart apps to see it"
+                                            if "gtk4" in previous else ""))
+                    self._refresh_installed()
+
+                self._run_bg(lambda: core.apply_roles(previous), done,
+                             on_error=lambda msg: self._alert("Couldn't undo", msg))
+
+            toast.connect("button-clicked", undo)
+        self._toast_overlay.add_toast(toast)
+
+    # --- Flatpak apps ---
+
+    def _make_flatpak_row(self) -> Adw.SwitchRow:
+        row = Adw.SwitchRow(
+            title="Flatpak Apps",
+            subtitle="Let Flatpak apps use your GTK theme and GTK 4 styles too "
+                     "(they already get icons and cursors). Restart them to see it.",
+        )
+        row.set_active(flatpak_apps.enabled())
+        busy = [False]
+
+        def on_active(*_args) -> None:
+            if busy[0]:
+                return
+            on = row.get_active()
+
+            def failed(message: str) -> None:
+                busy[0] = True
+                row.set_active(not on)
+                busy[0] = False
+                self._alert("Couldn't change Flatpak's settings", message)
+
+            self._run_bg(
+                lambda: flatpak_apps.set_enabled(on),
+                lambda _r: self._toast("Flatpak apps can now use your GTK theme — restart them"
+                                       if on else "Flatpak apps are back to their own theme"),
+                on_error=failed)
+
+        row.connect("notify::active", on_active)
+        return row
+
+    # --- updates ---
+
+    def _make_updates_group(self, records: dict) -> Adw.PreferencesGroup:
+        n = len(self._updates)
+        group = Adw.PreferencesGroup(
+            title=f"Updates Available ({n})",
+            description="These packs changed on gnome-look.org since you installed "
+                        "them. Updating downloads them again and replaces the same "
+                        "themes.",
+        )
+        if n > 1:
+            all_button = Gtk.Button(label="Update All", valign=Gtk.Align.CENTER)
+            all_button.add_css_class("suggested-action")
+            all_button.connect("clicked", lambda *_: self._update_products(
+                list(self._updates.values())))
+            group.set_header_suffix(all_button)
+        for product in sorted(self._updates.values(), key=lambda p: p.name.lower()):
+            row = Adw.ActionRow(use_markup=False, title=product.name,
+                                subtitle=f"Updated {product.changed[:10]}"
+                                if product.changed else "")
+            details = Gtk.Button(label="Details", valign=Gtk.Align.CENTER)
+            details.add_css_class("flat")
+            details.connect("clicked", lambda *_b, p=product:
+                            self._show_product(core.summary_of(p)))
+            row.add_suffix(details)
+            update = Gtk.Button(label="Update", valign=Gtk.Align.CENTER)
+            update.add_css_class("suggested-action")
+            update.connect("clicked", lambda *_b, p=product: self._update_products([p]))
+            row.add_suffix(update)
+            group.add(row)
+        return group
+
+    def _update_products(self, products: list[core.Product]) -> None:
+        """Download packs again and replace the themes installed from them."""
+        if self._busy():
+            return
+        progress = self._progress_cb()
+
+        def work(cancel):
+            updated, missing = [], []
+            for product in products:
+                names = [core.path_for_key(k).name for k in core.themes_for_product(product.id)]
+                if not names:
+                    continue
+                record = core.record_for_product(product.id)
+                installed, gone = library.install_named_themes(
+                    product.id, record.get("file", ""), names,
+                    progress=progress, cancel=cancel)
+                updated += installed
+                missing += gone
+            return updated, missing
+
+        def done(result) -> None:
+            updated, missing = result
+            for product in products:
+                self._updates.pop(product.id, None)
+            self._show_installed()
+            self._refresh_installed()
+            text = f"Updated {len(updated)} theme{'s' if len(updated) != 1 else ''}"
+            if missing:
+                self._alert(text, "Not in the new version (left as they were): "
+                            + ", ".join(missing))
+            else:
+                self._toast(text)
+
+        label = products[0].name if len(products) == 1 else f"{len(products)} packs"
+        self._run(f"Updating {label}…", work, done)
+
+    # --- saved looks ---
+
+    def _look_in_use(self, look: library.Look, a: core.Appearance) -> bool:
+        current = {"icons": a.icons, "cursors": a.cursors, "gtk": a.gtk,
+                   "gtk4": a.gtk4, "shell": a.shell}
+        defaults = {"icons": "Adwaita", "cursors": "Adwaita", "gtk": "Adwaita"}
+        return all((current[r] or defaults.get(r, "")) == (v or defaults.get(r, ""))
+                   for r, v in look.roles.items()
+                   if r != "shell" or a.shell_status == "active")
+
+    def _make_looks_group(self, appearance: core.Appearance) -> Adw.PreferencesGroup:
+        group = Adw.PreferencesGroup(
+            title="Saved Looks",
+            description="Switch your whole appearance in one click, or share it.",
+        )
+        buttons = Gtk.Box(spacing=6)
+        save = Gtk.Button(label="Save Current…", valign=Gtk.Align.CENTER)
+        save.add_css_class("flat")
+        save.connect("clicked", lambda *_: self._save_look_dialog())
+        buttons.append(save)
+        import_button = Gtk.Button(label="Import…", valign=Gtk.Align.CENTER)
+        import_button.add_css_class("flat")
+        import_button.set_tooltip_text("Paste a look someone shared with you")
+        import_button.connect("clicked", self._on_import_look)
+        buttons.append(import_button)
+        group.set_header_suffix(buttons)
+
+        looks = library.load_looks()
+        if not looks:
+            group.add(Adw.ActionRow(
+                use_markup=False, title="No saved looks yet",
+                subtitle="Save what you're using now to come back to it later."))
+        for look in looks:
+            row = Adw.ActionRow(use_markup=False, title=look.name, subtitle=look.summary())
+            if self._look_in_use(look, appearance):
+                badge = Gtk.Label(label="In Use", valign=Gtk.Align.CENTER)
+                badge.add_css_class("in-use-badge")
+                row.add_suffix(badge)
+            else:
+                apply_button = Gtk.Button(label="Apply", valign=Gtk.Align.CENTER)
+                apply_button.add_css_class("flat")
+                apply_button.connect("clicked", lambda *_b, x=look: self._apply_look(x))
+                row.add_suffix(apply_button)
+            row.add_suffix(self._menu_button([
+                ("Copy Sharing Code", lambda x=look: self._share_look(x)),
+                ("Delete", lambda x=look: self._delete_look(x)),
+            ]))
+            group.add(row)
+        return group
+
+    def _menu_button(self, items: list[tuple[str, object]]) -> Gtk.MenuButton:
+        """A ⋮ button with a popover of plain actions."""
+        popover = Gtk.Popover()
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        for label, callback in items:
+            item = Gtk.Button(label=label)
+            item.add_css_class("flat")
+            item.get_child().set_xalign(0)
+            item.connect("clicked", lambda *_b, c=callback: (popover.popdown(), c()))
+            box.append(item)
+        popover.set_child(box)
+        button = Gtk.MenuButton(icon_name="view-more-symbolic", popover=popover,
+                                valign=Gtk.Align.CENTER)
+        button.add_css_class("flat")
+        button.set_tooltip_text("More")
+        return button
+
+    def _save_look_dialog(self) -> None:
+        a = self._appearance
+        suggestion = library.unique_look_name(
+            " + ".join(dict.fromkeys(n for n in (a.gtk, a.icons) if n)) or "My Look")
+        dialog = Adw.AlertDialog.new(
+            "Save Current Look",
+            "Saves the icon, cursor, GTK and Shell themes you're using now. "
+            "A look with the same name is replaced.")
+        group = Adw.PreferencesGroup()
+        entry = Adw.EntryRow(title="Name")
+        entry.set_text(suggestion)
+        group.add(entry)
+        dialog.set_extra_child(group)
+        dialog.add_response("cancel", "_Cancel")
+        dialog.add_response("save", "_Save")
+        dialog.set_response_appearance("save", Adw.ResponseAppearance.SUGGESTED)
+        dialog.set_default_response("save")
+        dialog.set_close_response("cancel")
+        entry.connect("entry-activated", lambda *_: (dialog.close(), on_response(dialog, "save")))
+
+        def on_response(_dialog, response: str) -> None:
+            if response != "save":
+                return
+            name = entry.get_text().strip()[:100] or suggestion
+
+            def work():
+                library.save_look(library.look_from_appearance(name, core.current_appearance()))
+
+            self._run_bg(work, lambda _r: (self._toast(f"Saved “{name}”"),
+                                           self._refresh_installed()))
+
+        dialog.connect("response", on_response)
+        dialog.present(self)
+
+    def _delete_look(self, look: library.Look) -> None:
+        library.delete_look(look.name)
+        self._refresh_installed()
+        toast = Adw.Toast.new(f"Deleted “{look.name}”")
+        toast.set_use_markup(False)
+        toast.set_button_label("_Undo")
+        toast.connect("button-clicked", lambda *_: (library.save_look(look),
+                                                    self._refresh_installed()))
+        self._toast_overlay.add_toast(toast)
+
+    def _share_look(self, look: library.Look) -> None:
+        code = library.encode_look(look)
+        self.get_clipboard().set(code)
+        unknown = sorted({look.roles[r] for r, k in look.theme_keys().items()
+                          if k not in look.sources
+                          and look.roles[r] not in library._BUILTIN.get(r, ())})
+        body = ("The sharing code is on the clipboard. Whoever imports it (menu ▸ "
+                "Import a shared look…) gets the same themes, downloaded from "
+                "gnome-look.org.\n\n" + code)
+        if unknown:
+            body += ("\n\nNot from gnome-look.org, so they'll need these already: "
+                     + ", ".join(unknown))
+        dialog = Adw.AlertDialog.new(f"Share “{look.name}”", body)
+        dialog.set_body_use_markup(False)
+        dialog.add_response("ok", "_OK")
+        dialog.present(self)
+
+    def _on_import_look(self, *_args) -> None:
+        dialog = Adw.AlertDialog.new("Import a Look",
+                                     "Paste a sharing code (it starts with “looky1-”).")
+        group = Adw.PreferencesGroup()
+        entry = Adw.EntryRow(title="Sharing code")
+        group.add(entry)
+        dialog.set_extra_child(group)
+        dialog.add_response("cancel", "_Cancel")
+        dialog.add_response("import", "_Continue")
+        dialog.set_response_appearance("import", Adw.ResponseAppearance.SUGGESTED)
+        dialog.set_default_response("import")
+        dialog.set_close_response("cancel")
+        entry.connect("entry-activated",
+                      lambda *_: (dialog.close(), self._import_code(entry.get_text())))
+        dialog.connect("response", lambda _d, r: r == "import"
+                       and self._import_code(entry.get_text()))
+        dialog.present(self)
+
+    def _import_code(self, code: str) -> None:
+        try:
+            look = library.decode_look(code)
+        except core.InstallError as exc:
+            self._alert("Couldn't import", str(exc))
+            return
+        self._run_bg(lambda: library.look_needs(look),
+                     lambda needs: self._confirm_import(look, needs))
+
+    def _confirm_import(self, look: library.Look, needs: library.LookNeeds) -> None:
+        body = look.summary()
+        if needs.downloads:
+            n = needs.theme_count
+            body += (f"\n\n{n} theme{'s' if n != 1 else ''} will be downloaded from "
+                     "gnome-look.org: " + ", ".join(
+                         d[1] or f"pack {d[0]}" for d in needs.downloads) + ".")
+        if needs.unknown:
+            body += ("\n\nNot installed, and not from gnome-look.org (install them "
+                     "yourself): " + ", ".join(needs.unknown) + ".")
+        dialog = Adw.AlertDialog.new(f"Import “{look.name}”?", body)
+        dialog.set_body_use_markup(False)
+        dialog.add_response("cancel", "_Cancel")
+        dialog.add_response("save", "_Save Only")
+        dialog.add_response("apply", "Save and _Apply")
+        dialog.set_response_appearance("apply", Adw.ResponseAppearance.SUGGESTED)
+        dialog.set_default_response("apply")
+        dialog.set_close_response("cancel")
+
+        def on_response(_dialog, response: str) -> None:
+            if response not in ("save", "apply"):
+                return
+            saved = dataclasses.replace(look, name=library.unique_look_name(look.name))
+            library.save_look(saved)
+            self._refresh_installed()
+            if response == "apply":
+                self._apply_look(saved, needs)
+            else:
+                self._toast(f"Saved “{saved.name}”")
+
+        dialog.connect("response", on_response)
+        dialog.present(self)
+
+    def _apply_look(self, look: library.Look, needs: library.LookNeeds | None = None) -> None:
+        if needs is None:
+            self._run_bg(lambda: library.look_needs(look),
+                         lambda n: self._apply_look(look, n))
+            return
+
+        def applied(previous: dict) -> None:
+            text = f"Switched to “{look.name}”"
+            if needs.unknown:
+                text += " (missing: " + ", ".join(needs.unknown) + ")"
+            self._undo_toast(text, previous)
+            self._refresh_installed()
+
+        if not needs.downloads:
+            self._run_bg(lambda: core.apply_roles(library.applicable_roles(look)), applied,
+                         on_error=lambda msg: self._alert("Couldn't apply the look", msg))
+            return
+        if self._busy():
+            return
+        progress = self._progress_cb()
+
+        def work(cancel):
+            missing = []
+            for product_id, _name, file_name, names in needs.downloads:
+                _installed, gone = library.install_named_themes(
+                    product_id, file_name, names, progress=progress, cancel=cancel)
+                missing += gone
+            try:
+                return core.apply_roles(library.applicable_roles(look)), missing, None
+            except core.InstallError as exc:
+                return {}, missing, str(exc)
+
+        def done(result) -> None:
+            previous, missing, error = result
+            self._show_installed()
+            if error:
+                self._alert("Installed, but couldn't apply the look", error)
+            elif missing:
+                self._alert(f"Switched to “{look.name}”",
+                            "These weren't in their packs any more: " + ", ".join(missing))
+                self._refresh_installed()
+            else:
+                applied(previous)
+
+        self._run(f"Getting the themes for “{look.name}”…", work, done)
+
+    # --- linking themes installed some other way to their pack ---
+
+    def _open_product_id(self, product_id: str) -> None:
+        self._run_bg(lambda: core.fetch_product(product_id),
+                     lambda product: self._show_product(core.summary_of(product)))
+
+    def _family_menu(self, family: core.ThemeFamily) -> Gtk.Widget | None:
+        keys = [t.key for t in family.themes if not t.legacy]
+        items = []
+        if family.product_id:
+            items.append(("Show Pack", lambda: self._open_product_id(family.product_id)))
+            if family.product_id in self._updates:
+                items.append(("Update", lambda: self._update_products(
+                    [self._updates[family.product_id]])))
+            items.append(("Unlink from Pack", lambda: self._run_bg(
+                lambda: core.unlink_themes([t.key for t in family.themes]),
+                lambda _r: self._refresh_installed())))
+        elif keys:
+            items.append(("Find Its Pack on gnome-look.org…",
+                          lambda: self._link_dialog(family)))
+        return self._menu_button(items) if items else None
+
+    def _link_dialog(self, family: core.ThemeFamily) -> None:
+        keys = [t.key for t in family.themes if not t.legacy]
+        kinds = set().union(*(t.kinds for t in family.themes))
+        categories = list(dict.fromkeys(c for k in ("icons", "cursors", "gtk", "shell")
+                                        if k in kinds for c in KIND_CATEGORIES[k]))
+        dialog = Adw.Dialog(title=f"Find the Pack for {family.title}",
+                            content_width=520, content_height=560)
+        view = Adw.ToolbarView()
+        view.add_top_bar(Adw.HeaderBar())
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        box.set_margin_top(6)
+        box.set_margin_bottom(18)
+        box.set_margin_start(18)
+        box.set_margin_end(18)
+        hint = Gtk.Label(
+            label="Linking lets Looky show the pack's page and tell you about updates.",
+            wrap=True, xalign=0)
+        hint.add_css_class("dim-label")
+        box.append(hint)
+        search = Gtk.SearchEntry(text=family.title)
+        box.append(search)
+        results = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, valign=Gtk.Align.START)
+        results.add_css_class("boxed-list")
+        status = Gtk.Label(label="Searching…")
+        status.add_css_class("dim-label")
+        box.append(status)
+        scrolled = Gtk.ScrolledWindow(vexpand=True, child=results)
+        scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        box.append(scrolled)
+        view.set_content(box)
+        dialog.set_child(view)
+        generation = [0]
+
+        def link(item: core.ProductSummary) -> None:
+            def done(_r) -> None:
+                dialog.close()
+                self._toast(f"Linked {family.title} to “{item.name}”")
+                self._updates_checked = False   # look for its updates too
+                self._refresh_installed()
+
+            self._run_bg(lambda: core.link_themes(keys, item.id, item.name), done,
+                         on_error=lambda msg: self._alert("Couldn't link", msg))
+
+        def show(items: list[core.ProductSummary], gen: int) -> None:
+            if gen != generation[0]:
+                return
+            while row := results.get_first_child():
+                results.remove(row)
+            status.set_visible(not items)
+            status.set_text("Nothing found — try fewer or other words.")
+            for item in items:
+                row = Adw.ActionRow(
+                    use_markup=False, title=item.name,
+                    subtitle=f"★ {item.score} · {core.human_count(item.downloads)} downloads")
+                thumb = Thumbnail(72, 44, mode="cover")
+                thumb.set_valign(Gtk.Align.CENTER)
+                row.add_prefix(thumb)
+                self._loader.request(item.preview, lambda img, t=thumb:
+                                     t.set_texture(img.texture, img.density), box=(72, 44))
+                button = Gtk.Button(label="Link", valign=Gtk.Align.CENTER)
+                button.connect("clicked", lambda *_b, i=item: link(i))
+                row.add_suffix(button)
+                results.append(row)
+
+        def run_search(*_args) -> None:
+            query = search.get_text().strip()
+            if not query:
+                return
+            generation[0] += 1
+            gen = generation[0]
+            status.set_text("Searching…")
+            status.set_visible(True)
+
+            def work():
+                seen, items = set(), []
+                for category in categories:
+                    for item in core.list_products(category, "high", 0, pagesize=12,
+                                                   search=query):
+                        if item.id not in seen:
+                            seen.add(item.id)
+                            items.append(item)
+                return items
+
+            def failed(message: str) -> None:
+                if gen == generation[0]:
+                    status.set_text(message)
+
+            self._run_bg(work, lambda items: show(items, gen), on_error=failed)
+
+        search.connect("activate", run_search)
+        dialog.present(self)
+        run_search()
 
     def _open_uri(self, uri: str, fallback: str | None = None) -> None:
         def finished(launcher, result) -> None:
@@ -1100,7 +1650,7 @@ class MainWindow(Adw.ApplicationWindow):
                          appearance: core.Appearance) -> Gtk.Widget:
         if len(family.themes) == 1:
             return self._make_theme_row(family.themes[0], appearance,
-                                        title=family.title)
+                                        title=family.title, family=family)
         used = [t for t in family.themes if appearance.uses(t) or appearance.needed_by(t)]
         expander = Adw.ExpanderRow(use_markup=False, title=family.title)
         subtitle = f"{len(family.themes)} variants"
@@ -1122,13 +1672,28 @@ class MainWindow(Adw.ApplicationWindow):
                 "clicked", lambda *_b: self._confirm_remove(
                     [t.path for t in removable], family.title,
                     keep=[t.dir_name for t in used]))
+        # (an expander row shows suffixes in reverse order: the menu goes
+        # first so it ends up last, like on the other rows)
+        menu = self._family_menu(family)
+        if menu is not None:
+            expander.add_suffix(menu)
+        if removable:
             expander.add_suffix(remove_all)
+        if family.product_id in self._updates:
+            expander.add_suffix(self._update_badge())
         for theme in family.themes:
             expander.add_row(self._make_theme_row(theme, appearance))
         return expander
 
+    def _update_badge(self) -> Gtk.Widget:
+        badge = Gtk.Label(label="Update", valign=Gtk.Align.CENTER)
+        badge.add_css_class("update-badge")
+        badge.set_tooltip_text("A newer version is on gnome-look.org")
+        return badge
+
     def _make_theme_row(self, theme: core.InstalledTheme, appearance: core.Appearance,
-                        title: str | None = None) -> Adw.ActionRow:
+                        title: str | None = None,
+                        family: core.ThemeFamily | None = None) -> Adw.ActionRow:
         row = Adw.ActionRow(use_markup=False, title=title or theme.dir_name)
         used = appearance.uses(theme)
         details = []
@@ -1145,6 +1710,8 @@ class MainWindow(Adw.ApplicationWindow):
                                                    if r in used))
         row.set_subtitle(" · ".join(details))
 
+        if family is not None and family.product_id in self._updates:
+            row.add_suffix(self._update_badge())
         if used:
             badge = Gtk.Label(label="In Use", valign=Gtk.Align.CENTER)
             badge.add_css_class("in-use-badge")
@@ -1164,6 +1731,9 @@ class MainWindow(Adw.ApplicationWindow):
             remove_button.connect(
                 "clicked", lambda *_b: self._remove_themes([theme.path], theme.dir_name))
         row.add_suffix(remove_button)
+        menu = self._family_menu(family) if family is not None else None
+        if menu is not None:
+            row.add_suffix(menu)
         return row
 
     # --- applying ---
@@ -1207,14 +1777,12 @@ class MainWindow(Adw.ApplicationWindow):
         if role == "gtk4":
             self._confirm_gtk4(theme)
             return
-        setter = {"icons": core.set_icon_theme, "cursors": core.set_cursor_theme,
-                  "gtk": core.set_gtk_theme, "shell": core.set_shell_theme}[role]
 
-        def done(_result) -> None:
-            self._toast(f"{ROLE_DONE[role]} set to “{theme.dir_name}”")
+        def done(previous: dict) -> None:
+            self._undo_toast(f"{ROLE_DONE[role]} set to “{theme.dir_name}”", previous)
             self._refresh_installed()
 
-        self._run_bg(lambda: setter(theme.dir_name), done,
+        self._run_bg(lambda: core.apply_roles({role: theme.dir_name}), done,
                      on_error=lambda msg: self._alert("Couldn't apply the theme", msg))
 
     def _confirm_gtk4(self, theme: core.InstalledTheme) -> None:
@@ -1225,7 +1793,8 @@ class MainWindow(Adw.ApplicationWindow):
             "• Anything already there is backed up — revert any time from "
             "Current Appearance.\n"
             "• Some apps may look broken; that's the theme, not the app.\n"
-            "• Restart open apps to see it. Flatpak apps aren't affected."
+            "• Restart open apps to see it. Flatpak apps follow it once "
+            "Current Appearance ▸ Flatpak Apps is on."
         )
         dialog = Adw.AlertDialog.new("Use for GTK 4 Apps Too?", body)
         dialog.add_response("cancel", "_Cancel")
@@ -1235,17 +1804,11 @@ class MainWindow(Adw.ApplicationWindow):
         dialog.set_close_response("cancel")
 
         def work():
-            core.set_gtk_theme(theme.dir_name)
-            core.apply_gtk4(theme)
+            return core.apply_roles({"gtk": theme.dir_name, "gtk4": theme.dir_name})
 
-        def done(_result) -> None:
-            toast = Adw.Toast.new(f"GTK 3 + 4 apps now use “{theme.dir_name}” — "
-                                  "restart apps to see it")
-            toast.set_button_label("_Revert")
-            toast.set_timeout(10)
-            toast.connect("button-clicked",
-                          lambda *_: self._reset_appearance("gtk4"))
-            self._toast_overlay.add_toast(toast)
+        def done(previous: dict) -> None:
+            self._undo_toast(f"GTK 3 + 4 apps now use “{theme.dir_name}” — "
+                             "restart apps to see it", previous)
             self._refresh_installed()
 
         def on_response(_dialog, response: str) -> None:
@@ -1355,10 +1918,14 @@ class MainWindow(Adw.ApplicationWindow):
 
         self._run_bg(work, done)
 
+    def _set_badge(self, badge: Gtk.Label, product_id: str) -> None:
+        badge.set_visible(product_id in self._installed_ids)
+        badge.set_label("Update" if product_id in self._updates else "Installed")
+
     def _update_badges(self) -> None:
         for product_id, badges in self._badges.items():
             for badge in badges:
-                badge.set_visible(product_id in self._installed_ids)
+                self._set_badge(badge, product_id)
 
     # ------------------------------------------------------------- detail page
 
@@ -1393,14 +1960,60 @@ class MainWindow(Adw.ApplicationWindow):
         product_holder: list[core.Product | None] = [None]
         actions = Gtk.Box(spacing=6, valign=Gtk.Align.CENTER)
 
-        install_button = Gtk.Button(label="Loading…")
+        # a text star: not every icon theme has the star icons
+        star = Gtk.ToggleButton(valign=Gtk.Align.CENTER)
+        star.add_css_class("circular")
+        star.add_css_class("flat")
+        star.add_css_class("favorite-star")
+
+        def show_star() -> None:
+            starred = item.id in self._favorite_ids
+            star.set_label("★" if starred else "☆")
+            star.set_tooltip_text("Remove from Favorites" if starred else "Add to Favorites")
+
+        star.set_active(item.id in self._favorite_ids)
+        show_star()
+
+        def on_star(*_args) -> None:
+            starred = star.get_active()
+            try:
+                library.set_favorite(item, starred)
+            except OSError as exc:
+                self._toast(f"Couldn't save favorites: {exc}")
+                return
+            self._favorite_ids = library.favorite_ids()
+            show_star()
+            if CATEGORY_IDS[self._category_drop.get_selected()] == FAVORITES:
+                self._reload_gallery()
+
+        star.connect("toggled", on_star)
+        actions.append(star)
+
+        # Install, with "Install and Apply" in its menu
+        install_button = Adw.SplitButton(label="Loading…", valign=Gtk.Align.CENTER)
         install_button.add_css_class("suggested-action")
-        install_button.add_css_class("pill")
         install_button.set_sensitive(False)
         install_button.connect(
             "clicked", lambda *_: self._install_product(page, product_holder[0])
         )
+        apply_popover = Gtk.Popover()
+        apply_item = Gtk.Button(label="Install and Apply")
+        apply_item.add_css_class("flat")
+        apply_item.connect("clicked", lambda *_: (
+            apply_popover.popdown(),
+            self._install_product(page, product_holder[0], apply_after=True)))
+        apply_popover.set_child(apply_item)
+        install_button.set_popover(apply_popover)
+        install_button.set_dropdown_tooltip("More ways to install")
         actions.append(install_button)
+
+        update_button = Gtk.Button(label="Update")
+        update_button.add_css_class("suggested-action")
+        update_button.add_css_class("pill")
+        update_button.set_visible(False)
+        update_button.connect("clicked", lambda *_: item.id in self._updates
+                              and self._update_products([self._updates[item.id]]))
+        actions.append(update_button)
 
         remove_button = Gtk.Button(label="Remove")
         remove_button.add_css_class("destructive-action")
@@ -1430,12 +2043,14 @@ class MainWindow(Adw.ApplicationWindow):
         def update_state() -> None:
             installed = item.id in self._installed_ids
             product = product_holder[0]
-            ready = product is not None and bool(product.files)
+            ready = product is not None and bool(product.files or product.github)
             install_button.set_visible(not installed)
+            update_button.set_visible(installed and item.id in self._updates)
             remove_button.set_visible(installed)
             more_button.set_visible(installed and ready)
             if product is not None:
-                install_button.set_label("Install")
+                install_button.set_label("Install" if product.files or not product.github
+                                         else "Get from GitHub")
                 reinstall_item.set_label(
                     "Install Another Variant…" if len(product.files) > 1 else "Reinstall")
 
@@ -1512,24 +2127,44 @@ class MainWindow(Adw.ApplicationWindow):
             text = core.strip_html(product.description)
             if text:
                 description.set_text(text)
-            if not product.files:
+            if not product.files and not product.github:
                 install_button.set_label("Can't Install")
                 install_button.set_tooltip_text(
                     "This pack only links to another website")
             else:
                 install_button.set_sensitive(True)
+                if not product.files:
+                    install_button.set_tooltip_text(
+                        f"The files are on GitHub ({product.github[0]}): Looky offers "
+                        "its latest release, and never runs anything from it")
             update_state()
 
         self._run_bg(lambda: core.fetch_product(item.id), fill)
 
-    def _install_product(self, page, product) -> None:
-        if product is None:
+    def _install_product(self, page, product, apply_after: bool = False) -> None:
+        if product is None or self._busy():
             return
-        self._install_source = (product.id, product.name)
-        if len(product.files) == 1:
+        self._install_source = core.InstallSource(product.id, product.name,
+                                                  changed=product.changed)
+        self._apply_after = apply_after
+        if not product.files and product.github:
+            self._install_github(product.github[0])
+        elif len(product.files) == 1:
             self._download_remote(product.files[0])
         else:
-            self._choose_product_file(product)
+            self._choose_product_file(
+                product, preselect=core.record_for_product(product.id).get("file", ""))
+
+    def _install_github(self, repo: str) -> None:
+        def got(files: list[core.RemoteFile]) -> None:
+            if not files:
+                self._show_error(f"{repo} has nothing to download.")
+            elif len(files) == 1:
+                self._download_remote(files[0])
+            else:
+                self._choose_product_file(core.Product(id="", name=repo, files=files))
+
+        self._run("Contacting GitHub…", lambda cancel: github_files(repo), got)
 
     # -------------------------------------------------- manual install (link/file)
 
@@ -1558,7 +2193,7 @@ class MainWindow(Adw.ApplicationWindow):
         box.set_margin_end(18)
 
         group = Adw.PreferencesGroup()
-        entry = Adw.EntryRow(title="Paste a gnome-look.org link")
+        entry = Adw.EntryRow(title="Paste a gnome-look.org or GitHub link")
 
         def go(*_args) -> None:
             url = entry.get_text().strip()
@@ -1589,6 +2224,9 @@ class MainWindow(Adw.ApplicationWindow):
         self._on_choose_file()
 
     def _fetch_url(self, url: str) -> None:
+        if url.strip().lower().startswith(library.CODE_PREFIX):
+            self._import_code(url)   # a shared look, pasted as a "link"
+            return
         if self._busy():
             return
         try:
@@ -1596,7 +2234,11 @@ class MainWindow(Adw.ApplicationWindow):
         except core.InstallError as exc:
             self._show_error(str(exc))
             return
-        if kind[0] == "direct":
+        self._apply_after = False
+        if kind[0] == "github":
+            self._install_source = None
+            self._install_github(kind[1])
+        elif kind[0] == "direct":
             self._install_source = None
             self._download_remote(
                 core.RemoteFile(name="the file", url=kind[1], size_bytes=None)
@@ -1609,19 +2251,23 @@ class MainWindow(Adw.ApplicationWindow):
             )
 
     def _after_product(self, product: core.Product) -> None:
-        if not product.files:
+        if not product.files and not product.github:
             self._show_error(
                 "That page has no downloadable pack files.\n"
                 "(Some entries just link to other websites.)"
             )
             return
-        self._install_source = (product.id, product.name)
-        if len(product.files) == 1:
+        self._install_source = core.InstallSource(product.id, product.name,
+                                                  changed=product.changed)
+        if not product.files:
+            self._install_github(product.github[0])
+        elif len(product.files) == 1:
             self._download_remote(product.files[0])
         else:
-            self._choose_product_file(product)
+            self._choose_product_file(
+                product, preselect=core.record_for_product(product.id).get("file", ""))
 
-    def _choose_product_file(self, product: core.Product) -> None:
+    def _choose_product_file(self, product: core.Product, preselect: str = "") -> None:
         dialog = Adw.Dialog.new()
         dialog.set_title(f"{product.name} — choose a file")
         dialog.set_content_width(460)
@@ -1636,6 +2282,9 @@ class MainWindow(Adw.ApplicationWindow):
         listbox.add_css_class("boxed-list")
         first: Gtk.CheckButton | None = None
         chosen: list[core.RemoteFile] = []
+        # the file installed last time, if it's still offered
+        default = next((f for f in product.files if preselect and f.name == preselect),
+                       product.files[0])
 
         def on_toggled(button: Gtk.CheckButton, rfile: core.RemoteFile) -> None:
             if button.get_active():
@@ -1648,9 +2297,11 @@ class MainWindow(Adw.ApplicationWindow):
                 button.set_group(first)
             else:
                 first = button
-            button.set_active(first is button)
+            button.set_active(rfile is default)
             button.connect("toggled", on_toggled, rfile)
             subtitle = core.human_size(rfile.size_bytes)
+            if rfile is default and preselect == rfile.name:
+                subtitle = (subtitle + " · " if subtitle else "") + "installed last time"
             if not rfile.name.lower().endswith(core.ARCHIVE_EXTENSIONS):
                 subtitle = (subtitle + " · " if subtitle else "") + \
                     "probably a link to a website, not a theme"
@@ -1661,7 +2312,7 @@ class MainWindow(Adw.ApplicationWindow):
             row.set_activatable_widget(button)
             listbox.append(row)
 
-        chosen.append(product.files[0])
+        chosen.append(default)
         scrolled = Gtk.ScrolledWindow(
             max_content_height=360, propagate_natural_height=True
         )
@@ -1696,6 +2347,10 @@ class MainWindow(Adw.ApplicationWindow):
         dialog.present(self)
 
     def _download_remote(self, rfile: core.RemoteFile) -> None:
+        if self._install_source is not None:   # remembered for update checks
+            self._install_source = dataclasses.replace(
+                self._install_source, file_name=rfile.name, md5=rfile.md5)
+
         def work(cancel):
             return core.download_file(
                 rfile.url,
@@ -1740,10 +2395,11 @@ class MainWindow(Adw.ApplicationWindow):
             self._show_error("That doesn't look like a file I can read.")
             return
         self._install_source = None
+        self._apply_after = False
         self._extract_and_scan(os.path.basename(path), Path(path))
 
     def _extract_and_scan(self, name: str, archive: Path) -> None:
-        fallback = (self._install_source[1] if self._install_source
+        fallback = (self._install_source.product_name if self._install_source
                     else re.sub(r"(\.tar)?\.[A-Za-z0-9]+$", "", name))
 
         def work(cancel):
@@ -1795,6 +2451,7 @@ class MainWindow(Adw.ApplicationWindow):
         while row := self._theme_list.get_first_child():
             self._theme_list.remove(row)
         self._rows = []
+        strips: list[tuple[core.IconTheme, Gtk.Box]] = []
 
         existing: dict[Path, set[str]] = {}
         for root in (core.icons_dir(), core.themes_dir()):
@@ -1814,16 +2471,78 @@ class MainWindow(Adw.ApplicationWindow):
             row = Adw.ActionRow(use_markup=False, title=theme.display_name, subtitle=subtitle)
             row.add_prefix(button)
             row.set_activatable_widget(button)
+            samples = Gtk.Box(spacing=4, valign=Gtk.Align.CENTER)
+            samples.add_css_class("sample-strip")
+            row.add_suffix(samples)
             self._theme_list.append(row)
             self._rows.append((theme, button))
+            strips.append((theme, samples))
 
         n = len(self._themes)
         self._review_title.set_text(
             f"Found {n} theme{'s' if n != 1 else ''} in this pack"
         )
+        names = ["Nothing"] + [
+            t.display_name if t.display_name == t.install_name
+            else f"{t.display_name} ({t.install_name})" for t in self._themes]
+        self._apply_drop.set_model(Gtk.StringList.new(names))
+        self._apply_drop.set_selected(1 if self._apply_after else 0)
+        self._load_samples(strips)
+
+    def _load_samples(self, strips: list) -> None:
+        """Show a few of each theme's icons or cursors on its review row,
+        loaded off the UI thread (packs can hold dozens of variants)."""
+        self._preview_gen += 1
+        generation = self._preview_gen
+
+        def textures(theme: core.IconTheme) -> list:
+            out = []
+            if "icons" in theme.kinds:
+                for path in previews.sample_icons(theme.source_dir, limit=5):
+                    try:
+                        pixbuf = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(path), 48, 48, True)
+                        out.append(Gdk.Texture.new_for_pixbuf(pixbuf))
+                    except GLib.Error:
+                        continue
+            elif "cursors" in theme.kinds:
+                for path in previews.sample_cursor_files(theme.source_dir):
+                    image = previews.read_xcursor(path, 48)
+                    if image is None:
+                        continue
+                    width, height, pixels = image
+                    out.append(Gdk.MemoryTexture.new(
+                        width, height, Gdk.MemoryFormat.B8G8R8A8_PREMULTIPLIED,
+                        GLib.Bytes.new(pixels), width * 4))
+            return out
+
+        def show(box: Gtk.Box, found: list) -> bool:
+            if generation == self._preview_gen:
+                for texture in found:
+                    image = Gtk.Image.new_from_paintable(texture)
+                    image.set_pixel_size(24)
+                    box.append(image)
+            return False
+
+        def work() -> None:
+            for theme, box in strips[:80]:
+                if generation != self._preview_gen:
+                    return
+                try:
+                    found = textures(theme)
+                except Exception:  # noqa: BLE001 — a preview is never worth an error
+                    log.debug("preview failed", exc_info=True)
+                    continue
+                if found:
+                    GLib.idle_add(show, box, found)
+
+        threading.Thread(target=work, daemon=True).start()
 
     def _on_install(self, *_args) -> None:
         selected = [theme for theme, button in self._rows if button.get_active()]
+        choice = self._apply_drop.get_selected() if self._apply_drop else 0
+        to_apply = self._themes[choice - 1] if 0 < choice <= len(self._themes) else None
+        if to_apply is not None and to_apply not in selected:
+            selected.append(to_apply)   # applying it means installing it
         if not selected:
             self._toast("Pick at least one theme to install.")
             return
@@ -1831,7 +2550,6 @@ class MainWindow(Adw.ApplicationWindow):
 
         def work(cancel):
             installed = []
-            product_id, product_name = source or (None, None)
             try:
                 for theme in selected:
                     root = core.target_dir(theme)
@@ -1842,21 +2560,43 @@ class MainWindow(Adw.ApplicationWindow):
             finally:
                 # Even when cancelled or failed partway: what did get
                 # installed belongs to this pack.
-                if installed:
-                    core.record_installed([t.key for t in installed], product_id, product_name)
-            return installed
+                if installed and source:
+                    core.record_installed(
+                        [t.key for t in installed], source.product_id, source.product_name,
+                        file_name=source.file_name, md5=source.md5, changed=source.changed)
+                elif installed:
+                    core.record_installed([t.key for t in installed], None, None)
+            applied = None
+            if to_apply is not None:
+                roles = {k: to_apply.install_name for k in ("icons", "cursors", "gtk")
+                         if k in to_apply.kinds}
+                if "shell" in to_apply.kinds and core.user_theme_status() == "active":
+                    roles["shell"] = to_apply.install_name
+                try:
+                    applied = (to_apply.install_name, core.apply_roles(roles), None)
+                except core.InstallError as exc:
+                    applied = (to_apply.install_name, {}, str(exc))
+            return installed, applied
 
         self._run("Installing…", work, self._after_install)
 
-    def _after_install(self, installed: list[core.InstalledTheme]) -> None:
+    def _after_install(self, result) -> None:
+        installed, applied = result
         self._discard_staging()
         self._just_installed = installed
+        if self._install_source is not None:
+            self._updates.pop(self._install_source.product_id, None)
+        self._apply_after = False
         self._build_done()
         self._stack.set_visible_child_name("done")
         self._refresh_installed()
-        self._toast(
-            f"Installed {len(installed)} theme{'s' if len(installed) != 1 else ''}"
-        )
+        text = f"Installed {len(installed)} theme{'s' if len(installed) != 1 else ''}"
+        if applied is None:
+            self._toast(text)
+        elif applied[2]:
+            self._alert("Installed, but couldn't apply it", applied[2])
+        else:
+            self._undo_toast(f"{text} and applied “{applied[0]}”", applied[1])
 
     def _build_done(self) -> None:
         # NB: AdwPreferencesGroup's first child is an internal GtkBox —
@@ -1937,6 +2677,9 @@ class MainWindow(Adw.ApplicationWindow):
 
     def _on_drop_text(self, _target, value, _x, _y) -> bool:
         text = (value or "").strip().splitlines()
+        if text and text[0].strip().lower().startswith(library.CODE_PREFIX):
+            self._import_code(text[0])
+            return True
         if not text or not text[0].startswith(("http://", "https://")):
             return False
         self._fetch_url(text[0].strip())
