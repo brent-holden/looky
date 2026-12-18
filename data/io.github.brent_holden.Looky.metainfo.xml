@@ -72,7 +72,7 @@
   <releases>
     <release version="1.7.0" date="2026-12-18">
       <description>
-        <p>Run from source, Looky now also installs and applies boot menu (GRUB) themes, boot splash (Plymouth) themes and login screen (GDM) themes, and can install themes for all users. Each change asks for an administrator password, is backed up first, and can be restored in one click. The Flatpak keeps its sandbox and is unchanged.</p>
+        <p>Installed from the new .rpm or .deb packages (or run from source), Looky now also installs and applies boot menu (GRUB) themes, boot splash (Plymouth) themes and login screen (GDM) themes, and can install themes for all users. Each change asks for an administrator password, is backed up first, and can be restored in one click. The Flatpak keeps its sandbox and is unchanged.</p>
       </description>
     </release>
     <release version="1.6.0" date="2026-12-18">

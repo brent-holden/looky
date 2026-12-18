@@ -3,8 +3,9 @@
 """Boot menu (GRUB), boot splash (Plymouth), login screen (GDM) and
 all-users themes.
 
-These need root, so they are only offered when Looky runs from a source
-checkout: the Flatpak sandbox can't ask for an administrator password
+These need root, so they are only offered outside the Flatpak (the .rpm
+and .deb packages, or a source checkout): the Flatpak sandbox can't ask
+for an administrator password
 (working around that would mean giving it access to run anything on the
 computer).  Changes are made by :mod:`root_helper`, started through
 ``pkexec`` — one password prompt per batch of steps.

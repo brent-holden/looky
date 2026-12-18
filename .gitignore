@@ -3,3 +3,4 @@ __pycache__/
 .flatpak-builder/
 .claude/project-scope
 *.flatpak
+dist/

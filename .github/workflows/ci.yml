@@ -41,6 +41,11 @@ jobs:
         run: python3 -I tests/test_features.py
       - name: GUI feature test (badges, looks, favorites, previews, apply after install)
         run: xvfb-run -a python3 -I tests/test_gui_features.py
+      - name: Build and lint the .deb
+        run: |
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq lintian >/dev/null
+          packaging/build-deb.sh
+          ! lintian dist/*.deb | grep '^E:'
       # The root helper only redirects paths under a fake system folder
       # when it is *not* root, so these run as a normal user.
       - name: System theme tests (root helper on a fake system, as a normal user)

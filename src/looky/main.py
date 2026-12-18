@@ -1173,7 +1173,7 @@ class MainWindow(Adw.ApplicationWindow):
         if flatpak_apps.available():
             group.add(self._make_flatpak_row())
 
-        if not SYSTEM_OK:   # (from source, Boot and Login Screen does this)
+        if not SYSTEM_OK:   # (outside the Flatpak, Boot and Login Screen does this)
             r = row("Login Screen", "Customize it with Login Manager Settings")
             b = Gtk.Button(label="Get App", valign=Gtk.Align.CENTER)
             b.set_tooltip_text("A Flathub app made for safely theming the GNOME login "
@@ -1593,7 +1593,8 @@ class MainWindow(Adw.ApplicationWindow):
             row = Adw.ActionRow(
                 use_markup=False, title="Boot menu, boot splash and login screen themes",
                 subtitle="These need an administrator password, which an app in the "
-                         "Flatpak sandbox can't ask for. Run Looky from source to use them.")
+                         "Flatpak sandbox can't ask for. Install Looky's .rpm or .deb "
+                         "package (or run it from source) to use them.")
             button = Gtk.Button(label="How", valign=Gtk.Align.CENTER)
             button.connect("clicked", lambda *_: self._open_uri(
                 "https://github.com/brent-holden/looky#boot-and-login-screen-themes"))
@@ -2732,7 +2733,7 @@ class MainWindow(Adw.ApplicationWindow):
             if theme.system_only:
                 subtitle = kinds + (" · for the whole computer (asks for an administrator "
                                     "password)" if SYSTEM_OK else
-                                    " · needs Looky run from source (see README)")
+                                    " · needs Looky's .rpm/.deb package (see README)")
                 # (boot and login themes replace what's in use: opt in)
                 button.set_active(False)
                 button.set_sensitive(SYSTEM_OK)
