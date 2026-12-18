@@ -6,6 +6,8 @@ and GNOME Shell themes — and, from the .rpm/.deb packages, boot menu
 (GRUB), boot splash (Plymouth) and login screen (GDM) themes. Installed
 themes show up in GNOME Tweaks, or can be applied right from Looky.
 
+![Looky's Browse view: a gallery of icon themes from gnome-look.org with ratings and download counts](docs/screenshot.png)
+
 ## What it does
 
 - **Browse a gallery** with preview screenshots, ratings and download
@@ -63,6 +65,12 @@ themes show up in GNOME Tweaks, or can be applied right from Looky.
   `xdg-config/gtk-4.0` to Flatpak's global user override (what
   `flatpak override --user --filesystem=…` does). Turning it off removes
   exactly those two entries; nothing else in that file is touched.
+  Because the global override applies to Looky too, the switch also
+  gives Looky's own override (`overrides/io.github.brent_holden.Looky`)
+  back the write access it needs to install themes, and takes that out
+  again when turned off. (1.6.0–1.7.0 didn't, so GTK and Shell theme
+  installs failed with "read-only file system" once the switch was on;
+  1.7.1 repairs this at startup — restart Looky once if it says so.)
 - **Also:** paste a gnome-look.org or GitHub link (menu ▸ *Install from
   link…*), or pick / drop a downloaded `.tar.gz`, `.tar.xz`, `.zip` or
   `.7z`.
@@ -188,7 +196,9 @@ The overrides permission is broad: whatever can write Flatpak's override
 files can give any Flatpak app — Looky included — any permission
 (Flatseal needs the same one). Looky only reads that folder to show the
 switch, and writes only the `filesystems` key of the `global` file, to add
-or remove its two read-only entries. If you'd rather not grant it, remove
+or remove its two read-only entries, and of its own
+`io.github.brent_holden.Looky` file, so its theme folders stay writable
+for itself. If you'd rather not grant it, remove
 it with Flatseal or `flatpak override --user
 --nofilesystem=xdg-data/flatpak/overrides io.github.brent_holden.Looky`;
 Looky then hides the switch (it checks its own sandbox permissions), and
@@ -328,12 +338,22 @@ tests/
   test_system.py          root helper against a fake system folder: GRUB, Plymouth,
                           login screen, all users (no root; commands only logged)
   test_gui_system.py      the Boot and Login Screen group and installs (same fakes)
-  render_screenshot.py    renders the window to a PNG for visual checks
+  render_screenshot.py    renders the window to a PNG (docs/screenshot.png)
+  headless.sh             runs a GUI test on a private headless display
 ```
 
 Tests never change your real desktop: they use a throwaway home folder
 and set `LOOKY_NO_SETTINGS_WRITES=1`, which makes any settings change
-fail. They can also run inside the Flatpak sandbox:
+fail. Run the GUI tests through `tests/headless.sh` so their windows
+don't pop up on your desktop — it starts a headless mutter (or Xvfb) in
+its own D-Bus session:
+
+```sh
+tests/headless.sh python3 -I tests/test_gui_smoke.py
+tests/headless.sh python3 -I tests/render_screenshot.py docs/screenshot.png 10000
+```
+
+They can also run inside the Flatpak sandbox:
 
 ```sh
 flatpak run --filesystem="$PWD":ro --command=python3 \

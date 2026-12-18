@@ -15,6 +15,12 @@ That access is granted with Flatpak's global user override, the file
 ``filesystems`` key: turning it on adds its two entries (replacing any
 other entry for the same folders, such as a "!" that blocks them), turning
 it off removes exactly those two; everything else in the file is kept.
+
+The global override applies to Looky as well, so Looky also writes its
+own per-app override (``overrides/io.github.brent_holden.Looky``) that
+gives back the write access its manifest asks for — an app's own override
+wins over the global one.
+
 Inside Looky's own sandbox this needs
 ``--filesystem=xdg-data/flatpak/overrides:create``.
 """
@@ -29,6 +35,11 @@ from . import core
 from .core import InstallError
 
 ENTRIES = ("xdg-data/themes:ro", "xdg-config/gtk-4.0:ro")
+# The global override applies to Looky too, and would make the folders it
+# installs into read-only for it as well; its own override puts back the
+# access its manifest asks for.
+APP_ID = "io.github.brent_holden.Looky"
+SELF_ENTRIES = ("xdg-data/themes:create", "xdg-config/gtk-4.0:create")
 _GROUP = "Context"
 _KEY = "filesystems"
 
@@ -83,11 +94,11 @@ def _bare(entry: str) -> str:
     return head if sep and mode in ("ro", "rw", "create") else entry
 
 
-def _load():
+def _load(path: Path | None = None):
     from gi.repository import GLib
 
     keyfile = GLib.KeyFile()
-    path = override_file()
+    path = path or override_file()
     if path.exists():
         try:
             keyfile.load_from_file(str(path), GLib.KeyFileFlags.KEEP_COMMENTS)
@@ -105,6 +116,38 @@ def _entries(keyfile) -> list[str]:
         return []
 
 
+def _save(keyfile, path: Path, entries: list[str], drop_empty: bool = False) -> None:
+    if entries:
+        keyfile.set_string(_GROUP, _KEY, ";".join(entries) + ";")
+    else:
+        try:
+            keyfile.remove_key(_GROUP, _KEY)
+        except Exception:  # noqa: BLE001 — wasn't there
+            pass
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if drop_empty and not any(keyfile.get_keys(g)[0] for g in keyfile.get_groups()[0]):
+            path.unlink(missing_ok=True)   # nothing left: no file at all
+            return
+        text = keyfile.to_data()[0]
+        tmp = path.with_name(f".{path.name}.looky-tmp")
+        tmp.write_text(text, encoding="utf-8")
+        tmp.replace(path)
+    except OSError as exc:
+        raise InstallError(f"Couldn't change Flatpak's settings: {exc}") from exc
+
+
+def app_override_file() -> Path:
+    return overrides_dir() / APP_ID
+
+
+def _self_entries() -> list[str]:
+    try:
+        return _entries(_load(app_override_file()))
+    except InstallError:
+        return []
+
+
 def enabled() -> bool:
     try:
         entries = _entries(_load())
@@ -113,10 +156,27 @@ def enabled() -> bool:
     return all(e in entries for e in ENTRIES)
 
 
-def set_enabled(on: bool) -> None:
+def _check_writes_allowed() -> None:
     if os.environ.get("LOOKY_NO_SETTINGS_WRITES") == "1" and not os.environ.get(
             "LOOKY_TEST_FLATPAK_OVERRIDES"):
         raise InstallError("Changing desktop settings is disabled (test mode).")
+
+
+def _set_self(on: bool) -> None:
+    """Looky's own override: keeps its write access when the global one
+    makes those folders read-only (an app's own override wins)."""
+    path = app_override_file()
+    keyfile = _load(path)
+    entries = [e for e in _entries(keyfile) if e not in SELF_ENTRIES]
+    if on:
+        entries += list(SELF_ENTRIES)
+    _save(keyfile, path, entries, drop_empty=True)
+
+
+def set_enabled(on: bool) -> None:
+    _check_writes_allowed()
+    if on:   # first, so Looky never loses its own access
+        _set_self(True)
     keyfile = _load()
     if on:
         # our folders in any other form (a "!" blocking them, another mode)
@@ -125,19 +185,17 @@ def set_enabled(on: bool) -> None:
         entries = [e for e in _entries(keyfile) if _bare(e) not in ours] + list(ENTRIES)
     else:
         entries = [e for e in _entries(keyfile) if e not in ENTRIES]
-    if entries:
-        keyfile.set_string(_GROUP, _KEY, ";".join(entries) + ";")
-    else:
-        try:
-            keyfile.remove_key(_GROUP, _KEY)
-        except Exception:  # noqa: BLE001 — wasn't there
-            pass
-    path = override_file()
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        text = keyfile.to_data()[0]
-        tmp = path.with_name(".global.looky-tmp")
-        tmp.write_text(text, encoding="utf-8")
-        tmp.replace(path)
-    except OSError as exc:
-        raise InstallError(f"Couldn't change Flatpak's settings: {exc}") from exc
+    _save(keyfile, override_file(), entries)
+    if not on:
+        _set_self(False)
+
+
+def repair() -> bool:
+    """Fix installs from 1.6.0–1.7.0, where turning the switch on also made
+    Looky's own theme folders read-only.  Returns True if something was
+    changed (Looky must then be restarted to get its access back)."""
+    if not enabled() or all(e in _self_entries() for e in SELF_ENTRIES):
+        return False
+    _check_writes_allowed()
+    _set_self(True)
+    return True
