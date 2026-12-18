@@ -1,0 +1,81 @@
+# Builds the .rpm (on Fedora) and .deb (on Ubuntu) for a release, checks
+# that each installs and imports cleanly on a fresh system, and attaches
+# both to the GitHub release. The Flatpak bundle is attached by hand when
+# the release is created (it's signed for the Flatpak repository with a
+# key that never leaves the maintainer's machine) — see README ▸ Releasing.
+name: Release packages
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build and attach packages to (e.g. v1.7.0)"
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  TAG: ${{ github.event.release.tag_name || inputs.tag }}
+
+jobs:
+  rpm:
+    runs-on: ubuntu-latest
+    container: registry.fedoraproject.org/fedora:latest
+    steps:
+      - name: Install build tools
+        run: dnf install -y -q rpm-build desktop-file-utils git
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - name: Build
+        run: packaging/build-rpm.sh
+      - name: Install on a clean system and import
+        run: |
+          dnf install -y -q dist/*.rpm
+          cd /tmp && python3 -I -c "import sys; sys.path.insert(0, '/usr/share/looky'); import gi; gi.require_version('Gtk', '4.0'); gi.require_version('Adw', '1'); from looky import main, system; assert system.HELPER.exists()"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rpm
+          path: dist/*.rpm
+
+  deb:
+    runs-on: ubuntu-latest
+    container: docker.io/library/ubuntu:26.04
+    steps:
+      - name: Install build tools
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: apt-get update -qq && apt-get install -y -qq lintian git ca-certificates >/dev/null
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - name: Build
+        run: packaging/build-deb.sh
+      - name: Lint (errors fail the build)
+        run: "! lintian dist/*.deb | grep '^E:'"
+      - name: Install on a clean system and import
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get install -y -qq ./dist/*.deb >/dev/null
+          cd /tmp && python3 -I -c "import sys; sys.path.insert(0, '/usr/share/looky'); import gi; gi.require_version('Gtk', '4.0'); gi.require_version('Adw', '1'); from looky import main, system; assert system.HELPER.exists()"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deb
+          path: dist/*.deb
+
+  attach:
+    needs: [rpm, deb]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" dist/* --clobber --repo "$GITHUB_REPOSITORY"

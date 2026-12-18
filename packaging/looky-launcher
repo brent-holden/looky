@@ -1,0 +1,4 @@
+#!/bin/sh
+# Launcher installed as /usr/bin/looky by the .rpm and .deb packages.
+export PYTHONPATH=/usr/share/looky
+exec /usr/bin/python3 -m looky "$@"

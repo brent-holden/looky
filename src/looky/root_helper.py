@@ -3,7 +3,8 @@
 # Copyright (C) 2026 Brent Holden
 """Looky's root helper: the only code Looky ever runs as root.
 
-Started by Looky (from a source checkout, never from the Flatpak) as
+Started by Looky (from the .rpm/.deb packages or a source checkout, never
+from the Flatpak) as
 
     pkexec /usr/bin/python3 -I root_helper.py PLAN.json
 

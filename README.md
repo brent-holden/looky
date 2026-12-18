@@ -2,8 +2,9 @@
 
 A GNOME app for browsing and installing themes from
 [gnome-look.org](https://www.gnome-look.org): icons, cursors, GTK themes
-and GNOME Shell themes. Installed themes show up in GNOME Tweaks, or can
-be applied right from Looky.
+and GNOME Shell themes — and, from the .rpm/.deb packages, boot menu
+(GRUB), boot splash (Plymouth) and login screen (GDM) themes. Installed
+themes show up in GNOME Tweaks, or can be applied right from Looky.
 
 ## What it does
 
@@ -77,8 +78,9 @@ be applied right from Looky.
 
 ### Boot and login screen themes
 
-When Looky runs **from source** (see [Running from source](#running-from-source)),
-it also handles themes for the whole computer. These need root: Looky
+When Looky is installed from the **.rpm or .deb package** (see
+[Installing the .rpm or .deb package](#installing-the-rpm-or-deb-package)),
+or runs from source, it also handles themes for the whole computer. These need root: Looky
 asks for an administrator password (`pkexec`) once per change. The
 Flatpak can't ask for one (that would mean letting it run anything on
 your computer), so there it links to
@@ -112,7 +114,19 @@ Good to know:
   and `glib-compile-resources` for login screen themes (Fedora:
   `glib2-devel`, Debian/Ubuntu: `libglib2.0-dev-bin`).
 
-## Installing as a Flatpak (recommended)
+## Which package?
+
+| | Flatpak | .rpm / .deb |
+|---|---|---|
+| Icons, cursors, GTK, Shell themes, looks, updates… | ✓ | ✓ |
+| Boot menu, boot splash, login screen, all-users themes | — (the sandbox can't ask for root) | ✓ |
+| Sandboxed | ✓ | — |
+| Updates | automatic (`flatpak update`, GNOME Software) | download the new release |
+
+Install one or the other: both use the same app ID, so with both
+installed only one shows up in the app grid.
+
+## Installing as a Flatpak
 
 ```sh
 flatpak install --user https://brent-holden.github.io/looky/looky.flatpakref
@@ -187,6 +201,28 @@ subprocess uses them (`core._gsettings_env`), and only for the
 icon, cursor, GTK and shell theme keys; everything else stays in the
 sandbox's private store.
 
+## Installing the .rpm or .deb package
+
+Each [release](https://github.com/brent-holden/looky/releases) has a
+`looky-X.Y.Z-1.fcNN.noarch.rpm` and a `looky_X.Y.Z_all.deb` (no
+architecture: Looky is Python). Download the one for your system, then:
+
+```sh
+sudo dnf install ./looky-*.noarch.rpm     # Fedora
+sudo apt install ./looky_*_all.deb        # Debian / Ubuntu
+```
+
+This pulls in what Looky needs (Python GObject, GTK 4, libadwaita,
+libarchive, polkit), and recommends `glib-compile-resources` (for login
+screen themes) and the User Themes extension. Files go to
+`/usr/share/looky` (with the root helper, `root_helper.py`, owned by
+root), `/usr/bin/looky`, and the usual desktop entry, icon and AppStream
+places. To update, install the next release the same way; remove with
+`sudo dnf remove looky` / `sudo apt remove looky`.
+
+Build them yourself with `packaging/build-rpm.sh` (needs `rpm-build`) or
+`packaging/build-deb.sh` (needs `dpkg-deb`); both write to `dist/`.
+
 ## Running from source
 
 ```sh
@@ -227,8 +263,9 @@ Archives and remote data are untrusted input and are treated that way:
   rules; API replies are size-capped;
 - sharing codes are decompressed with a size cap and every name in them
   is checked (plain folder names, numeric pack IDs) before use;
-- the only code that ever runs as root is `src/looky/root_helper.py`,
-  started with `pkexec` from a source checkout (never from the Flatpak).
+- the only code that ever runs as root is `root_helper.py`, started with
+  `pkexec` from the .rpm/.deb install (`/usr/share/looky`, root-owned) or a
+  source checkout — never from the Flatpak.
   It takes a list of known steps, checks every name (plain folder names
   only) and that the theme folders belong to you, drops links that lead
   outside a theme, gives files root ownership and `644`/`755`
@@ -254,6 +291,13 @@ and expire after 30 days.
 LICENSE                   GPL-3.0 license text
 looky                     launcher script (source checkout)
 install.sh                add the source checkout to the app grid
+packaging/
+  stage.sh                lays out the files of a system package (shared)
+  looky.spec              .rpm spec          build-rpm.sh   → dist/*.rpm
+  build-deb.sh            .deb               looky-launcher → /usr/bin/looky
+.github/workflows/
+  ci.yml                  lint, metadata, all tests, .deb build + lint, on every push
+  release.yml             builds, test-installs and attaches the .rpm and .deb to each release
 data/
   io.github.brent_holden.Looky.svg            app icon
   io.github.brent_holden.Looky.desktop        desktop entry (Exec filled in at install)
@@ -295,6 +339,21 @@ fail. They can also run inside the Flatpak sandbox:
 flatpak run --filesystem="$PWD":ro --command=python3 \
   io.github.brent_holden.Looky -I "$PWD/tests/test_gui_smoke.py"
 ```
+
+## Releasing
+
+For maintainers; every release ships all three packages.
+
+1. Bump `__version__` in `src/looky/__init__.py`, add a `<release>` to
+   the metainfo, update this README; merge to `main` with CI green.
+2. `flatpak/publish-repo.sh` — signed Flatpak repository (GitHub Pages).
+3. `flatpak/build.sh --bundle` — writes `looky.flatpak` (and installs it
+   locally).
+4. Copy `looky.flatpak` to `io.github.brent_holden.Looky-vX.Y.Z.flatpak`,
+   then `gh release create vX.Y.Z --title "Looky X.Y.Z" --notes "…"
+   io.github.brent_holden.Looky-vX.Y.Z.flatpak` — publishing the release
+   runs `release.yml`, which attaches the .rpm and .deb. Check the release
+   ends up with all three files.
 
 ## License
 
