@@ -70,15 +70,9 @@ RuntimeRepo=https://dl.flathub.org/repo/flathub.flatpakrepo
 IsRuntime=false
 GPGKey=$KEYDATA
 REF
-cat > "$PAGES/index.html" <<HTML
-<!doctype html>
-<meta charset="utf-8">
-<title>Looky Flatpak repository</title>
-<h1>Looky Flatpak repository</h1>
-<p>Install Looky ${VERSION} and get updates through <code>flatpak update</code> or GNOME Software:</p>
-<pre>flatpak install --user $URL/looky.flatpakref</pre>
-<p>See the <a href="https://github.com/brent-holden/looky">README</a>.</p>
-HTML
+# The landing page is edited in the source tree; the Flatpak repo files
+# are generated next to it.
+cp "$PWD/site/index.html" "$PAGES/index.html"
 touch "$PAGES/.nojekyll"
 
 echo "==> Pushing gh-pages"

@@ -327,7 +327,10 @@ flatpak/
   io.github.brent_holden.Looky.yml            Flatpak manifest
   build.sh                         build + install for this user (--bundle: shareable file)
   publish-repo.sh                  publish to the Flatpak repository on GitHub Pages
+                                   (with site/index.html as its front page)
   looky.sh                         /app/bin launcher
+site/
+  index.html                       landing page at https://brent-holden.github.io/looky/
 src/looky/
   core.py                 fetch / download / detect / install / manage / updates (GUI-free)
   library.py              favorites, saved looks, sharing codes
