@@ -241,7 +241,8 @@ places. To update, install the next release the same way; remove with
 `sudo dnf remove looky` / `sudo apt remove looky`.
 
 Build them yourself with `packaging/build-rpm.sh` (needs `rpm-build`) or
-`packaging/build-deb.sh` (needs `dpkg-deb`); both write to `dist/`.
+`packaging/build-deb.sh` (uses `dpkg-deb`, or an Ubuntu container via podman
+or docker when the host has none); both write to `dist/`.
 
 ## Running from source
 
