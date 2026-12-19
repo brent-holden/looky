@@ -1,8 +1,18 @@
 #!/usr/bin/env bash
 # Build the Looky .deb (all architectures) into dist/.
 #   packaging/build-deb.sh          needs: dpkg-deb (Debian/Ubuntu)
+#
+# On a host without dpkg-deb (e.g. Fedora), it re-runs itself in a clean
+# Ubuntu 26.04 container with podman or docker.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+if ! command -v dpkg-deb >/dev/null 2>&1; then
+  runner="$(command -v podman || command -v docker || true)"
+  [ -n "$runner" ] || { echo "need dpkg-deb, or podman/docker to build in Ubuntu" >&2; exit 1; }
+  echo "==> dpkg-deb not found; building in Ubuntu 26.04"
+  exec "$runner" run --rm -v "$here":/src:Z -w /src docker.io/library/ubuntu:26.04 \
+    bash -euo pipefail -c 'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends dpkg-dev >/dev/null && exec packaging/build-deb.sh'
+fi
 version=$(sed -n 's/^__version__ = "\(.*\)"/\1/p' "$here/src/looky/__init__.py")
 root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT
