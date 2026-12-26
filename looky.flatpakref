@@ -1,0 +1,10 @@
+[Flatpak Ref]
+Name=io.github.brent_holden.Looky
+Branch=master
+Title=Looky
+Url=https://brent-holden.github.io/looky/repo/
+SuggestRemoteName=looky
+Homepage=https://github.com/brent-holden/looky
+RuntimeRepo=https://dl.flathub.org/repo/flathub.flatpakrepo
+IsRuntime=false
+GPGKey=mDMEaxwt7hYJKwYBBAHaRw8BAQdATSFb8ojl/6ErVpsjxUCx7nMPRZEIhsBSfCIZ/4wEBQq0R0xvb2t5IEZsYXRwYWsgcmVwb3NpdG9yeSA8MzM0NDM2K2JyZW50LWhvbGRlbkB1c2Vycy5ub3JlcGx5LmdpdGh1Yi5jb20+iJMEExYKADsWIQR5ubBpdyO4I3JsUAy0njRigVzqQwUCaxwt7gIbAwULCQgHAgIiAgYVCgkICwIEFgIDAQIeBwIXgAAKCRC0njRigVzqQ9ZXAQChTIZZ6klHzg7RILLtfkd01MC7EABCT77+Nrv8Y6CYBAD/YPMn3CzLT6qVt+misUE4B2oku5AF8S39wAgYxw6xRQU=
