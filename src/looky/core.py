@@ -67,8 +67,10 @@ __all__ = [
     "USER_THEME_URL",
     "USER_THEME_UUID",
     "ROLE_ORDER",
+    "EXTRA_ROLES",
     "apply_gtk4",
     "apply_roles",
+    "appearance_mismatches",
     "check_updates",
     "cached_image",
     "classify_url",
@@ -80,12 +82,14 @@ __all__ = [
     "current_shell_theme",
     "download_file",
     "enable_user_theme",
+    "everywhere_roles",
     "extract_archive",
     "fetch_image",
     "fetch_product",
     "find_themes",
     "group_families",
     "gtk4_applied",
+    "gtk4_broken",
     "gtk4_config_dir",
     "human_count",
     "human_size",
@@ -110,6 +114,8 @@ __all__ = [
     "reset_appearance",
     "restore_removal",
     "revert_gtk4",
+    "scheme_for",
+    "set_color_scheme",
     "set_cursor_theme",
     "set_gtk_theme",
     "set_icon_theme",
@@ -1332,8 +1338,12 @@ _INTERFACE = "org.gnome.desktop.interface"
 USER_THEME_UUID = "user-theme@gnome-shell-extensions.gcampax.github.com"
 USER_THEME_URL = "https://extensions.gnome.org/extension/19/user-themes/"
 _USER_THEME_SCHEMA = "org.gnome.shell.extensions.user-theme"
-_INTERFACE_KEYS = {"icons": "icon-theme", "cursors": "cursor-theme", "gtk": "gtk-theme"}
+_INTERFACE_KEYS = {"icons": "icon-theme", "cursors": "cursor-theme", "gtk": "gtk-theme",
+                   "scheme": "color-scheme"}
 ROLE_ORDER = ("icons", "cursors", "gtk", "gtk4", "shell")
+# Set by "Apply everywhere" (and undone with it), but not part of a saved
+# look: the light/dark preference that libadwaita apps and portals follow.
+EXTRA_ROLES = ("scheme",)
 
 
 def _settings_writes_disabled() -> bool:
@@ -1439,13 +1449,18 @@ def reset_appearance(kind: str) -> None:
         _gsettings_write("reset", _INTERFACE_KEYS[kind])
 
 
+def set_color_scheme(value: str) -> None:
+    _gsettings_write("set", "color-scheme", value)
+
+
 _SETTERS = {"icons": set_icon_theme, "cursors": set_cursor_theme,
-            "gtk": set_gtk_theme, "shell": set_shell_theme}
+            "gtk": set_gtk_theme, "shell": set_shell_theme, "scheme": set_color_scheme}
 
 
 def _current_role(role: str) -> str:
     if role == "gtk4":
-        return gtk4_applied()
+        # styles GTK 4 can't load count as none, so applying again fixes them
+        return "" if gtk4_broken() else gtk4_applied()
     if role == "shell":
         return current_shell_theme() if user_theme_status() != "missing" else ""
     return _gsettings_get(_INTERFACE_KEYS[role])
@@ -1474,7 +1489,7 @@ def apply_roles(assignments: dict[str, str]) -> dict[str, str]:
     """
     previous: dict[str, str] = {}
     try:
-        for role in ROLE_ORDER:
+        for role in ROLE_ORDER + EXTRA_ROLES:
             if role not in assignments:
                 continue
             before = _current_role(role)
@@ -1490,6 +1505,84 @@ def apply_roles(assignments: dict[str, str]) -> dict[str, str]:
                 pass
         raise
     return previous
+
+
+# --- one theme on every app --------------------------------------------------
+#
+# Why windows end up looking different even with "the same" theme:
+#   * GTK 3 apps follow the gtk-theme setting — and so do Electron/Chromium
+#     apps (Slack, VS Code, Capacities…), which draw their title bar with GTK 3.
+#   * libadwaita (GTK 4) apps ignore it; only ~/.config/gtk-4.0 restyles them.
+#   * Flatpak apps (Electron ones included) see neither unless the Flatpak
+#     Apps switch shares ~/.local/share/themes and ~/.config/gtk-4.0.
+#   * The light/dark preference decides which variant libadwaita apps and
+#     portals use.
+# Setting only one of these is what leaves, say, macOS traffic lights on
+# Slack and round grey buttons on Files.
+
+_DARK = re.compile(r"(?:^|[-_. ])dark(?:$|[-_. ])", re.IGNORECASE)
+_LIGHT = re.compile(r"(?:^|[-_. ])light(?:$|[-_. ])", re.IGNORECASE)
+
+
+def scheme_for(theme_name: str) -> str | None:
+    """The color-scheme matching a theme's variant: "prefer-dark" for
+    "…-Dark", "default" for "…-Light", None when the name doesn't say."""
+    if _DARK.search(theme_name):
+        return "prefer-dark"
+    if _LIGHT.search(theme_name):
+        return "default"
+    return None
+
+
+def everywhere_roles(theme: "InstalledTheme", shell_active: bool) -> dict[str, str]:
+    """What applying a GTK theme "everywhere" sets, for :func:`apply_roles`.
+
+    GTK 3 (and Electron) apps, GTK 4 apps — back to the default when the
+    theme has no GTK 4 styles, rather than keeping another theme's — the
+    Shell if the theme has one and User Themes is on, and the light/dark
+    preference when the theme's name says which it is.
+    """
+    name = theme.dir_name
+    if "gtk" not in theme.kinds:
+        return {"shell": name} if "shell" in theme.kinds and shell_active else {}
+    roles = {"gtk": name, "gtk4": name if theme_has_gtk4(theme.path) else ""}
+    if "shell" in theme.kinds and shell_active:
+        roles["shell"] = name
+    scheme = scheme_for(name)
+    if scheme:
+        roles["scheme"] = scheme
+    return roles
+
+
+def appearance_mismatches(a: "Appearance", installed: list["InstalledTheme"],
+                          flatpak_shared: bool | None) -> list[str]:
+    """Reasons apps won't all look alike right now (empty if they will).
+
+    ``flatpak_shared`` is whether the Flatpak Apps switch is on (None when
+    Flatpak isn't in use).
+    """
+    problems = []
+    gtk = "" if a.gtk in ("", "Adwaita") else a.gtk
+    broken = gtk4_broken()
+    if broken:
+        problems.append("GTK 4 apps can't load the styles in ~/.config/gtk-4.0 "
+                        "(they were copied in a form GTK 4 can't read)")
+    theme = next((t for t in installed if t.dir_name == gtk and "gtk" in t.kinds), None)
+    foreign = (not a.gtk4 and not broken
+               and (gtk4_config_dir() / "gtk.css").is_file())
+    foreign_text = ("GTK 4 apps use styles in ~/.config/gtk-4.0 that Looky didn't put "
+                    "there, so they may not match")
+    if gtk and theme is not None and theme_has_gtk4(theme.path) and a.gtk4 != gtk:
+        problems.append(foreign_text if foreign else
+                        f"GTK 4 apps use {'“' + a.gtk4 + '”' if a.gtk4 else 'the default look'}, "
+                        f"GTK 3 apps use “{gtk}”")
+    elif not gtk and a.gtk4:
+        problems.append(f"GTK 4 apps use “{a.gtk4}”, GTK 3 apps use the default look")
+    elif gtk and foreign:
+        problems.append(foreign_text)
+    if (gtk or a.gtk4) and flatpak_shared is False:
+        problems.append("Flatpak apps can't see your GTK theme")
+    return problems
 
 
 # --- GNOME Shell's User Themes extension (needed for shell themes) ---------
@@ -1593,11 +1686,118 @@ def _contained(path: Path, root: Path) -> bool:
         return False
 
 
+_RESOURCE_REF = re.compile(r"resource://(/[^\"')\s]+)")
+# Resources GTK 4 apps always have: a user stylesheet may import these.
+_BUILTIN_RESOURCES = ("/org/gtk/", "/org/gnome/Adwaita/", "/org/gnome/adwaita/")
+
+
+def _foreign_resources(css: str) -> list[str]:
+    return [r for r in _RESOURCE_REF.findall(css) if not r.startswith(_BUILTIN_RESOURCES)]
+
+
+def gtk4_broken() -> bool:
+    """Whether ~/.config/gtk-4.0/gtk.css imports styles GTK 4 can't find.
+
+    Themes like WhiteSur ship gtk-4.0/gtk.css as one line importing
+    ``resource:///org/gnome/theme/gtk.css`` from a gtk.gresource next to
+    it.  GTK only loads that bundle for themes in a themes folder, never
+    from ~/.config/gtk-4.0, so a plain copy fails silently and libadwaita
+    apps keep their default look.  (Looky 1.8 and earlier copied them that way.)
+    """
+    try:
+        css = (gtk4_config_dir() / "gtk.css").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return bool(_foreign_resources(css))
+
+
+def _unpack_gresource(stage: Path) -> None:
+    """Turn a gtk.gresource-based copy of gtk-4.0 into plain files GTK 4
+    can load from ~/.config/gtk-4.0 (see :func:`gtk4_broken`)."""
+    import posixpath
+
+    css_files = [p for p in stage.rglob("*.css") if p.is_file()]
+    refs = set()
+    for path in css_files:
+        refs.update(_foreign_resources(path.read_text(encoding="utf-8", errors="replace")))
+    if not refs:
+        return
+    bundle = stage / "gtk.gresource"
+    if not bundle.is_file():
+        raise InstallError("This theme's GTK 4 styles refer to files it doesn't include.")
+    from gi.repository import Gio, GLib   # lazy: core stays importable anywhere
+
+    try:
+        resource = Gio.Resource.load(str(bundle))
+    except GLib.Error as exc:
+        raise InstallError(f"Couldn't read the theme's GTK 4 styles: {exc.message}") from exc
+    prefix = posixpath.commonpath([posixpath.dirname(r) for r in refs]).rstrip("/")
+    if not prefix:
+        raise InstallError("This theme's GTK 4 styles are packed in a way Looky can't unpack.")
+
+    def walk(path: str):
+        try:
+            names = resource.enumerate_children(path, Gio.ResourceLookupFlags.NONE)
+        except GLib.Error:
+            return
+        for name in names:
+            if name.endswith("/"):
+                yield from walk(path + name)
+            else:
+                yield path + name
+
+    unpacked = 0
+    for rpath in walk(prefix + "/"):
+        rel = rpath[len(prefix) + 1:]
+        parts = rel.split("/")
+        if not rel or any(p in ("", ".", "..") for p in parts):
+            continue
+        dest = stage.joinpath(*parts)
+        if not _within(str(dest), str(stage)):
+            continue
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        data = resource.lookup_data(rpath, Gio.ResourceLookupFlags.NONE).get_data()
+        dest.unlink(missing_ok=True)   # (the one-line stubs get replaced)
+        dest.write_bytes(data)
+        unpacked += 1
+    if not unpacked:
+        raise InstallError("This theme's GTK 4 styles are packed in a way Looky can't unpack.")
+    bundle.unlink()
+    # anything still pointing into the bundle now points at the plain files
+    for path in (p for p in stage.rglob("*.css") if p.is_file()):
+        text = path.read_text(encoding="utf-8", errors="replace")
+        if f"resource://{prefix}/" not in text:
+            continue
+        rel_root = os.path.relpath(stage, path.parent)
+        text = text.replace(f"resource://{prefix}/",
+                            "" if rel_root == "." else rel_root + "/")
+        path.write_text(text, encoding="utf-8")
+
+
 def apply_gtk4(theme: "InstalledTheme") -> None:
     """Copy a theme's gtk-4.0 styles into ~/.config/gtk-4.0 (undoable)."""
-    src = theme.path / "gtk-4.0"
-    if not (src / "gtk.css").is_file():
+    if not (theme.path / "gtk-4.0" / "gtk.css").is_file():
         raise InstallError(f"“{theme.dir_name}” has no styles for GTK 4 apps.")
+    # Build the final files first (a theme's own links stay inside it), so a
+    # gresource-packed theme can be unpacked before anything is replaced.
+    stage = new_staging_dir()
+    try:
+        src = stage / "gtk-4.0"
+        try:
+            shutil.copytree(
+                theme.path / "gtk-4.0", src, symlinks=False,
+                ignore=lambda d, names: [n for n in names
+                                         if not _contained(Path(d) / n, theme.path)],
+            )
+        except OSError as exc:
+            raise InstallError(f"Couldn't read the theme's GTK 4 styles: {exc}") from exc
+        _unpack_gresource(src)
+        _copy_gtk4(theme.dir_name, src)
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+
+
+def _copy_gtk4(theme_name: str, src: Path) -> None:
     cfg = gtk4_config_dir()
     cfg.mkdir(parents=True, exist_ok=True)
     backup = cfg / _GTK4_BACKUP
@@ -1610,7 +1810,7 @@ def apply_gtk4(theme: "InstalledTheme") -> None:
     moved: list[tuple[Path, Path]] = []
     try:
         for entry in sorted(src.iterdir()):
-            if entry.name.startswith(".") or not _contained(entry, theme.path):
+            if entry.name.startswith(".") or not _contained(entry, src):
                 continue   # hidden, or a link pointing outside the theme
             target = cfg / entry.name
             if os.path.lexists(target):   # the user's own file: keep it safe
@@ -1624,13 +1824,13 @@ def apply_gtk4(theme: "InstalledTheme") -> None:
                 shutil.copytree(
                     entry, target, symlinks=False,
                     ignore=lambda d, names: [n for n in names
-                                             if not _contained(Path(d) / n, theme.path)],
+                                             if not _contained(Path(d) / n, src)],
                 )
             else:
                 shutil.copy2(entry, target)
             created.append(entry.name)
         tmp = cfg / (_GTK4_STATE + ".tmp")
-        tmp.write_text(json.dumps({"theme": theme.dir_name, "created": created}),
+        tmp.write_text(json.dumps({"theme": theme_name, "created": created}),
                        encoding="utf-8")
         tmp.replace(cfg / _GTK4_STATE)
     except OSError as exc:

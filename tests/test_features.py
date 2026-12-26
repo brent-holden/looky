@@ -167,8 +167,77 @@ def main() -> int:
             check("apply_roles failure raises", False)
         except core.InstallError:
             check("apply_roles failure rolls back", state["icons"] == "Old", str(state))
+        # the light/dark preference rides along and is undone with the rest
+        state["scheme"] = "default"
+        prev = core.apply_roles({"gtk": "Fluent-Dark", "scheme": "prefer-dark"})
+        check("apply_roles sets the color scheme",
+              state["scheme"] == "prefer-dark" and prev.get("scheme") == "default", str(prev))
+        core.apply_roles(prev)
+        check("apply_roles undo restores the color scheme", state["scheme"] == "default")
     finally:
         core._current_role, core._set_role = real
+
+    # --- apply everywhere ----------------------------------------------------
+    check("scheme: dark variant", core.scheme_for("Fluent-Dark") == "prefer-dark")
+    check("scheme: dark mid-name", core.scheme_for("WhiteSur-Dark-solid") == "prefer-dark")
+    check("scheme: light variant", core.scheme_for("Orchis-Light-Compact") == "default")
+    check("scheme: unknown left alone",
+          core.scheme_for("Darkness") is None and core.scheme_for("Orchis") is None)
+
+    troot = FAKE / ".local" / "share" / "themes"
+
+    def gtk_theme(name, *, gtk4=True, shell=False):
+        (troot / name / "gtk-3.0").mkdir(parents=True, exist_ok=True)
+        (troot / name / "gtk-3.0" / "gtk.css").write_text("/* 3 */")
+        if gtk4:
+            (troot / name / "gtk-4.0").mkdir(exist_ok=True)
+            (troot / name / "gtk-4.0" / "gtk.css").write_text("/* 4 */")
+        kinds = {"gtk"} | ({"shell"} if shell else set())
+        return core.InstalledTheme(name, name, frozenset(kinds), troot, "themes")
+
+    full = gtk_theme("Fluent-Dark", shell=True)
+    no4 = gtk_theme("Old-Light", gtk4=False)
+    check("everywhere: GTK 3 + 4, Shell, dark",
+          core.everywhere_roles(full, True) == {"gtk": "Fluent-Dark", "gtk4": "Fluent-Dark",
+                                                "shell": "Fluent-Dark",
+                                                "scheme": "prefer-dark"},
+          str(core.everywhere_roles(full, True)))
+    check("everywhere: no Shell while User Themes is off",
+          "shell" not in core.everywhere_roles(full, False))
+    check("everywhere: GTK 4 back to default when the theme has none",
+          core.everywhere_roles(no4, True) == {"gtk": "Old-Light", "gtk4": "",
+                                               "scheme": "default"})
+    shell_only = core.InstalledTheme("Shelly", "Shelly", frozenset({"shell"}), troot, "themes")
+    check("everywhere: Shell-only theme",
+          core.everywhere_roles(shell_only, True) == {"shell": "Shelly"})
+
+    installed = [full, no4]
+    check("mismatch: none when everything matches",
+          core.appearance_mismatches(core.Appearance(gtk="Fluent-Dark", gtk4="Fluent-Dark"),
+                                     installed, True) == [])
+    probs = core.appearance_mismatches(core.Appearance(gtk="Fluent-Dark"), installed, False)
+    check("mismatch: GTK 4 default + Flatpak off",
+          any("GTK 4 apps use the default look" in p for p in probs)
+          and any("Flatpak" in p for p in probs), str(probs))
+    check("mismatch: Flatpak not in use isn't a problem",
+          core.appearance_mismatches(core.Appearance(gtk="Fluent-Dark", gtk4="Fluent-Dark"),
+                                     installed, None) == [])
+    check("mismatch: GTK 4 themed, GTK 3 default",
+          any("GTK 3 apps use the default look" in p for p in core.appearance_mismatches(
+              core.Appearance(gtk="Adwaita", gtk4="Fluent-Dark"), installed, True)))
+    check("mismatch: theme without GTK 4 styles isn't a GTK 4 mismatch",
+          core.appearance_mismatches(core.Appearance(gtk="Old-Light"), installed, True) == [])
+    cfg4 = core.gtk4_config_dir()
+    cfg4.mkdir(parents=True, exist_ok=True)
+    (cfg4 / "gtk.css").write_text("/* copied by hand */")
+    check("mismatch: GTK 4 styles Looky didn't put there",
+          any("didn't put" in p for p in core.appearance_mismatches(
+              core.Appearance(gtk="Fluent-Dark"), installed, True)))
+    (cfg4 / "gtk.css").write_text('@import url("resource:///org/gnome/theme/gtk.css");')
+    check("mismatch: unloadable GTK 4 styles",
+          any("can't load" in p for p in core.appearance_mismatches(
+              core.Appearance(gtk="Fluent-Dark", gtk4="Fluent-Dark"), installed, True)))
+    (cfg4 / "gtk.css").unlink()
 
     # --- classify_url / GitHub ---------------------------------------------
     check("github: repo link", github.parse_repo("https://github.com/vinceliuice/Orchis-theme") == "vinceliuice/Orchis-theme")
