@@ -77,6 +77,11 @@
   <content_rating type="oars-1.1"/>
 
   <releases>
+    <release version="1.9.0" date="2026-12-26">
+      <description>
+        <p>One theme on every app. Apply on a GTK theme now sets GTK 3 apps (including Electron apps like Slack and VS Code, which draw their title bar with GTK 3), GTK 4 and libadwaita apps, the Shell, and the light or dark preference to match the theme, and lets Flatpak apps see it too. One Undo puts it all back. Current Appearance warns when your apps won't all match and fixes it in one click. Fixes GTK 4 styles from themes like WhiteSur, which pack them in a gtk.gresource: they used to be copied in a form GTK 4 can't read and silently did nothing; Looky now unpacks them, and repairs copies made by older versions.</p>
+      </description>
+    </release>
     <release version="1.8.0" date="2026-12-18">
       <description>
         <p>Applying installed themes is now obvious. Current Appearance has a dropdown for icons, cursor, GTK 3, GTK 4 and Shell: pick an installed theme and it's applied. Every theme has a clear Apply button (or click the row), theme families get an Apply menu to pick a variant without opening them, and the theme in use shows In Use. Remove and less common options moved into each theme's ⋮ menu, and your themes are listed before the whole-computer sections.</p>
