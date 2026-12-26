@@ -401,6 +401,66 @@ def main() -> int:
                      lambda: core.apply_gtk4(core.InstalledTheme(
                          "NoGtk4", "NoGtk4", frozenset({"gtk"}), themes_root, "themes")))
 
+        # GTK 4 styles packed in a gtk.gresource (WhiteSur and friends): GTK 4
+        # never loads that bundle from ~/.config/gtk-4.0, so it's unpacked.
+        import shutil as _shutil
+        import subprocess as _subprocess
+        if _shutil.which("glib-compile-resources"):
+            packed = themes_root / "Packed-Dark" / "gtk-4.0"
+            src = Path(tempfile.mkdtemp(prefix="looky-test-gres-"))
+            make(src, "gtk.css", '@import url("resource:///org/gnome/theme/base.css");\n'
+                                 '/* packed gtk4 */ .x { background-image: url("assets/a.png"); }')
+            make(src, "base.css", '.y { background-image: '
+                                  'url("resource:///org/gnome/theme/assets/b.svg"); }')
+            make(src, "gtk-dark.css", "/* packed dark */")
+            make(src, "assets/a.png", "png")
+            make(src, "assets/b.svg", "<svg/>")
+            (src / "r.xml").write_text(
+                '<?xml version="1.0" encoding="UTF-8"?><gresources>'
+                '<gresource prefix="/org/gnome/theme">'
+                + "".join(f"<file>{f}</file>" for f in
+                          ("gtk.css", "base.css", "gtk-dark.css", "assets/a.png", "assets/b.svg"))
+                + "</gresource></gresources>")
+            packed.mkdir(parents=True)
+            _subprocess.run(["glib-compile-resources", "--sourcedir", str(src),
+                             "--target", str(packed / "gtk.gresource"), str(src / "r.xml")],
+                            check=True)
+            make(packed, "gtk.css", '@import url("resource:///org/gnome/theme/gtk.css");')
+            make(packed, "gtk-dark.css", '@import url("resource:///org/gnome/theme/gtk-dark.css");')
+            make(themes_root, "Packed-Dark/gtk-3.0/gtk.css", "/* gtk3 */")
+            packed_theme = core.InstalledTheme("Packed-Dark", "Packed-Dark", frozenset({"gtk"}),
+                                               themes_root, "themes")
+            core.apply_gtk4(packed_theme)
+            css = (cfg / "gtk.css").read_text()
+            check("gtk4 gresource: stub replaced by the real stylesheet",
+                  "packed gtk4" in css and "resource://" not in css, css[:120])
+            check("gtk4 gresource: nested references point at plain files",
+                  'url("assets/b.svg")' in (cfg / "base.css").read_text())
+            check("gtk4 gresource: assets unpacked, bundle not copied",
+                  (cfg / "assets" / "a.png").read_text() == "png"
+                  and (cfg / "assets" / "b.svg").is_file()
+                  and not (cfg / "gtk.gresource").exists())
+            check("gtk4 gresource: theme left untouched",
+                  (packed / "gtk.gresource").is_file()
+                  and "resource://" in (packed / "gtk.css").read_text())
+            check("gtk4 gresource: loads (not broken)",
+                  not core.gtk4_broken() and core.gtk4_applied() == "Packed-Dark")
+            # what Looky 1.8 and earlier left behind: the one-line stub on its own
+            (cfg / "gtk.css").write_text('@import url("resource:///org/gnome/theme/gtk.css");')
+            check("gtk4 gresource: a stub copy is detected as broken", core.gtk4_broken())
+            check("gtk4 gresource: broken styles count as not applied, so Apply fixes them",
+                  core._current_role("gtk4") == "")
+            (cfg / "gtk.css").write_text('@import url("resource:///org/gtk/libgtk/x.css");')
+            check("gtk4 gresource: GTK's own resources aren't flagged", not core.gtk4_broken())
+            core.revert_gtk4()
+            check("gtk4 gresource: revert removes unpacked files",
+                  (cfg / "gtk.css").read_text() == "/* the user's own tweaks */"
+                  and not (cfg / "base.css").exists() and not (cfg / "assets").exists())
+            _shutil.rmtree(themes_root / "Packed-Dark")
+            _shutil.rmtree(src)
+        else:
+            print("[skip] gtk4 gresource tests (glib-compile-resources not installed)")
+
         expect_error("settings: writes blocked in tests",
                      lambda: core.set_icon_theme("Fluent"), "test mode")
     finally:

@@ -25,15 +25,43 @@ themes show up in GNOME Tweaks, or can be applied right from Looky.
   |---|---|---|
   | Icons | `~/.local/share/icons` | `icon-theme` |
   | Cursors | `~/.local/share/icons` | `cursor-theme` |
-  | GTK | `~/.local/share/themes` | `gtk-theme` (GTK 3 apps) |
+  | GTK | `~/.local/share/themes` | every app (see below) |
   | Shell | `~/.local/share/themes` | User Themes extension |
 
+- **One theme on every app.** *Apply* on a GTK theme doesn't just set
+  the GTK theme setting. Different kinds of app pick up a theme from
+  different places, and setting only one of them is what leaves, say,
+  macOS-style buttons on Slack and round grey ones on Files. So *Apply*
+  sets all of them at once, with one **Undo**:
+
+  | Apps | How they get the theme |
+  |---|---|
+  | GTK 3 apps, and Electron/Chromium apps (Slack, VS Code, Capacities, …), which draw their title bar with GTK 3 | `gtk-theme` |
+  | GTK 4 / libadwaita apps (Files, Settings, …) | the theme's GTK 4 styles, copied into `~/.config/gtk-4.0` (back to the default if the theme has none, rather than keeping another theme's) |
+  | the Shell | User Themes, if the theme has a Shell part and the extension is on |
+  | light/dark | `color-scheme` set to match a `…-Dark` or `…-Light` theme (left alone if the name doesn't say) |
+  | Flatpak apps, Electron ones included | the *Flatpak Apps* switch (below) is turned on if it's off |
+
+  Restart open apps to see it. Qt apps don't use GTK themes, so they
+  aren't affected. *Install ▸ Install and Apply* on a GTK theme does the
+  same.
+- **Your Apps Don't All Match:** *Current Appearance* warns when they
+  won't (GTK 3 and GTK 4 apps on different themes, GTK 4 styles that
+  can't load, styles in `~/.config/gtk-4.0` Looky didn't put there, or
+  Flatpak apps that can't see your GTK theme) and its **Fix** applies
+  your GTK theme everywhere.
 - **GTK 4 / libadwaita apps** (Files, Settings, …) ignore the GTK theme
   setting. Picking a theme under *Current Appearance ▸ GTK 4 Apps* (or
   *⋮ ▸ Use for GTK 3 + 4 Apps…* on a theme) copies its GTK 4 styles into
   `~/.config/gtk-4.0`, backing up anything already there; choosing
   *Default (libadwaita)* there removes exactly those files and puts yours
-  back.
+  back. Some themes (WhiteSur, for one) pack their GTK 4 styles into a
+  `gtk.gresource`, with a `gtk.css` that only imports from it. GTK only
+  reads that bundle for themes in a themes folder, never from
+  `~/.config/gtk-4.0`, so a plain copy silently does nothing: Looky
+  unpacks it into ordinary files instead. (1.8 and earlier copied it
+  as-is; *Current Appearance* flags that, and **Fix** or applying the
+  theme again repairs it.)
 - **Shell themes** need the *User Themes* GNOME extension. Looky checks
   for it, can turn it on, and links to it if it's missing.
 - **Installed tab:** *Current Appearance* has a dropdown for each part —
@@ -42,7 +70,7 @@ themes show up in GNOME Tweaks, or can be applied right from Looky.
   grouped into families (Tela-circle's 45 variants are one row). Every
   theme has an **Apply** button (or click the row): in *Icon Themes* it
   sets your icons, in *Cursor Themes* your cursor, and in *GTK and Shell
-  Themes* your GTK 3 apps and the Shell together. A family's
+  Themes* every app and the Shell (see *One theme on every app* above). A family's
   **Apply ▾** picks a variant without opening the family; the one in use
   has a ✓ and shows **In Use**. Other uses (a pack's cursors, GTK 4
   apps, the login screen) and **Remove** are under *⋮*: remove one
@@ -70,8 +98,8 @@ themes show up in GNOME Tweaks, or can be applied right from Looky.
   Find Its Pack on gnome-look.org…*), so they get its page and update
   notices; *Unlink from Pack* undoes it.
 - **Flatpak apps** already use your icon and cursor theme. The *Flatpak
-  Apps* switch under Current Appearance lets them use your GTK theme and
-  GTK 4 styles too, by adding read-only `xdg-data/themes` and
+  Apps* switch under Current Appearance (turned on by *Apply* on a GTK
+  theme) lets them use your GTK theme and GTK 4 styles too, by adding read-only `xdg-data/themes` and
   `xdg-config/gtk-4.0` to Flatpak's global user override (what
   `flatpak override --user --filesystem=…` does). Turning it off removes
   exactly those two entries; nothing else in that file is touched.

@@ -37,7 +37,12 @@ for name in ("Demo", "Demo-dark", "Demo-light", "Other"):
     d.mkdir(parents=True)
     (ICONS / name / "index.theme").write_text(
         f"[Icon Theme]\nName={name}\nDirectories=16x16\n")
-core.current_appearance = lambda: core.Appearance()   # not the host's settings
+GTK_DIR = core.themes_dir() / "Gloss-Dark"
+for sub in ("gtk-3.0", "gtk-4.0"):
+    (GTK_DIR / sub).mkdir(parents=True)
+    (GTK_DIR / sub / "gtk.css").write_text("/* gloss */")
+# not the host's settings: GTK 3 on Gloss-Dark, GTK 4 left at the default
+core.current_appearance = lambda: core.Appearance(gtk="Gloss-Dark")
 applied: list[dict] = []
 core.apply_roles = lambda roles: (applied.append(dict(roles)), {})[1]
 
@@ -130,6 +135,34 @@ def on_activate(application):
               names == ["Adwaita (Default)", "Demo", "Demo-dark", "Demo-light", "Other"])
         icons.set_selected(names.index("Demo-light"))
         check("choosing in the dropdown applies it", applied[-1:] == [{"icons": "Demo-light"}])
+
+    @step(10)
+    def mismatch():
+        warn = row(window, "Your Apps Don't All Match", Adw.ActionRow)
+        check("mismatch row explains GTK 4 differs",
+              "GTK 4 apps use the default look" in warn.get_subtitle())
+        fix = [b for b in inside(warn, Gtk.Button) if b.get_label() == "Fix"]
+        check("mismatch row has a Fix button", len(fix) == 1)
+        applied.clear()
+        fix[0].emit("clicked")
+
+    @step(600)
+    def fixed():
+        check("Fix applies the GTK theme everywhere",
+              applied[-1:] == [{"gtk": "Gloss-Dark", "gtk4": "Gloss-Dark",
+                                "scheme": "prefer-dark"}])
+        gloss = row(window, "Gloss-Dark", Adw.ActionRow)
+        pills = [b for b in inside(gloss, Gtk.Button) if b.has_css_class("apply-pill")]
+        check("GTK theme only half in use still offers Apply", len(pills) == 1)
+        check("Apply's tooltip says all apps", "all apps" in pills[0].get_tooltip_text())
+        applied.clear()
+        pills[0].emit("clicked")
+
+    @step(600)
+    def applied_everywhere():
+        check("Apply on a GTK theme applies it everywhere",
+              applied[-1:] == [{"gtk": "Gloss-Dark", "gtk4": "Gloss-Dark",
+                                "scheme": "prefer-dark"}])
 
     @step(1500)
     def listed():

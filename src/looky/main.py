@@ -64,6 +64,9 @@ APPLY_TIPS = {("icons",): "Use as your icon theme",
               ("cursors",): "Use as your cursor theme",
               ("gtk",): "Use for GTK 3 apps",
               ("gtk", "shell"): "Use for GTK 3 apps and the Shell",
+              ("gtk", "gtk4"): "Use for all apps: GTK 3, GTK 4, Electron and Flatpak",
+              ("gtk", "gtk4", "shell"): "Use for all apps (GTK 3, GTK 4, Electron and "
+                                        "Flatpak) and the Shell",
               ("shell",): "Use as your Shell theme"}
 ROLE_TITLE = {"icons": "Icons", "cursors": "Cursor", "gtk": "GTK 3 apps",
               "gtk4": "GTK 4 apps", "shell": "Shell"}
@@ -377,6 +380,20 @@ def _writable(folder: Path) -> bool:
     while not folder.exists() and folder != folder.parent:
         folder = folder.parent
     return os.access(folder, os.W_OK)
+
+
+def _share_with_flatpak() -> str | None:
+    """Turn on the Flatpak Apps switch if it can and isn't on, so sandboxed
+    apps (Electron ones like Slack too) see the GTK theme.  Runs in the
+    background; returns a note for the toast, or None if nothing changed.
+    Failing here never undoes the theme itself."""
+    if not flatpak_apps.available() or flatpak_apps.enabled():
+        return None
+    try:
+        flatpak_apps.set_enabled(True)
+    except core.InstallError as exc:
+        return f"Flatpak apps couldn't be included: {exc}"
+    return "Flatpak apps included"
 
 
 class MainWindow(Adw.ApplicationWindow):
@@ -1205,6 +1222,7 @@ class MainWindow(Adw.ApplicationWindow):
             unique = {t.dir_name: t for t in reversed(fits)}   # (~/.local wins)
             return sorted(unique.values(), key=lambda t: t.dir_name.casefold())
 
+        self._add_mismatch_row(group, a, themes)
         self._add_chooser(group, "icons", "Icons", a.icons, choices("icons"))
         self._add_chooser(group, "cursors", "Cursor", a.cursors, choices("cursors"))
         self._add_chooser(group, "gtk", "GTK 3 Apps", a.gtk, choices("gtk"))
@@ -1246,6 +1264,40 @@ class MainWindow(Adw.ApplicationWindow):
                 "appstream:" + GDM_SETTINGS_ID, fallback=GDM_SETTINGS_URL))
             r.add_suffix(b)
         return group
+
+    def _add_mismatch_row(self, group: Adw.PreferencesGroup, a: core.Appearance,
+                          themes: list[core.InstalledTheme]) -> None:
+        """A warning when apps won't all look alike (GTK 3 and GTK 4 on
+        different themes, GTK 4 styles that don't load, Flatpak apps left
+        out), with one Fix that applies the GTK theme everywhere."""
+        shared = flatpak_apps.enabled() if flatpak_apps.available() else None
+        problems = core.appearance_mismatches(a, themes, shared)
+        if not problems:
+            return
+        gtk = "" if a.gtk in ("", "Adwaita") else a.gtk
+        target = (next((t for t in themes if t.dir_name == gtk and "gtk" in t.kinds), None)
+                  or next((t for t in themes if t.dir_name == a.gtk4 and "gtk" in t.kinds),
+                          None))
+        r = Adw.ActionRow(use_markup=False, title="Your Apps Don't All Match",
+                          subtitle="\n".join("• " + p for p in problems))
+        r.add_prefix(Gtk.Image(icon_name="dialog-warning-symbolic"))
+        r.add_css_class("property")
+        if target is not None:
+            b = Gtk.Button(label="Fix", valign=Gtk.Align.CENTER)
+            b.add_css_class("suggested-action")
+            b.set_tooltip_text(f"Use “{target.dir_name}” for every app")
+            b.connect("clicked", lambda *_: self._apply_everywhere(target))
+            r.add_suffix(b)
+        elif shared is False:
+            b = Gtk.Button(label="Fix", valign=Gtk.Align.CENTER)
+            b.add_css_class("suggested-action")
+            b.connect("clicked", lambda *_: self._run_bg(
+                _share_with_flatpak,
+                lambda note: (self._toast((note or "Done") + " — restart them to see it"),
+                              self._refresh_installed()),
+                on_error=lambda msg: self._alert("Couldn't change Flatpak's settings", msg)))
+            r.add_suffix(b)
+        group.add(r)
 
     def _add_chooser(self, group: Adw.PreferencesGroup, role: str, title: str,
                      current: str, options: list[core.InstalledTheme],
@@ -2041,6 +2093,8 @@ class MainWindow(Adw.ApplicationWindow):
         roles = []
         if "gtk" in theme.kinds:
             roles.append("gtk")
+            if core.theme_has_gtk4(theme.path):
+                roles.append("gtk4")
         if "shell" in theme.kinds and self._appearance.shell_status == "active":
             roles.append("shell")
         return roles
@@ -2051,6 +2105,9 @@ class MainWindow(Adw.ApplicationWindow):
 
     def _apply_primary(self, theme: core.InstalledTheme) -> None:
         roles = self._primary_roles(theme)
+        if "gtk" in theme.kinds:
+            self._apply_everywhere(theme)
+            return
         if len(roles) == 1:
             self._apply_role(roles[0], theme)
             return
@@ -2061,6 +2118,27 @@ class MainWindow(Adw.ApplicationWindow):
             self._refresh_installed()
 
         self._run_bg(lambda: core.apply_roles({r: theme.dir_name for r in roles}), done,
+                     on_error=lambda msg: self._alert("Couldn't apply the theme", msg))
+
+    def _apply_everywhere(self, theme: core.InstalledTheme) -> None:
+        """A GTK theme on every app: GTK 3 and Electron apps, GTK 4 apps,
+        the Shell (if the theme has one), the matching light/dark
+        preference, and Flatpak apps.  One Undo puts the settings back."""
+        shell_active = self._appearance.shell_status == "active"
+
+        def work():
+            previous = core.apply_roles(core.everywhere_roles(theme, shell_active))
+            return previous, _share_with_flatpak()
+
+        def done(result) -> None:
+            previous, flatpak_note = result
+            text = f"“{theme.dir_name}” is now used everywhere — restart open apps to see it"
+            if flatpak_note:
+                text += f" ({flatpak_note})"
+            self._undo_toast(text, previous)
+            self._refresh_installed()
+
+        self._run_bg(work, done,
                      on_error=lambda msg: self._alert("Couldn't apply the theme", msg))
 
     def _remove_items(self, removable: list[core.InstalledTheme],
@@ -3053,12 +3131,19 @@ class MainWindow(Adw.ApplicationWindow):
             if to_apply is not None and to_apply.system_only:
                 applied = (to_apply.install_name, {}, None)   # done by the helper
             elif to_apply is not None:
-                roles = {k: to_apply.install_name for k in ("icons", "cursors", "gtk")
+                roles = {k: to_apply.install_name for k in ("icons", "cursors")
                          if k in to_apply.kinds}
-                if "shell" in to_apply.kinds and core.user_theme_status() == "active":
+                shell_active = core.user_theme_status() == "active"
+                just = next((t for t in installed if t.dir_name == to_apply.install_name
+                             and t.kinds == to_apply.kinds), None)
+                if just is not None and "gtk" in just.kinds:
+                    roles.update(core.everywhere_roles(just, shell_active))
+                elif "shell" in to_apply.kinds and shell_active:
                     roles["shell"] = to_apply.install_name
                 try:
                     applied = (to_apply.install_name, core.apply_roles(roles), None)
+                    if "gtk" in to_apply.kinds:
+                        _share_with_flatpak()
                 except core.InstallError as exc:
                     applied = (to_apply.install_name, {}, str(exc))
             return installed, applied, done_system
